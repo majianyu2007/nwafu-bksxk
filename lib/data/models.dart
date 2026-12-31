@@ -321,6 +321,50 @@ class CourseRow {
   }
 }
 
+/// One ranking on selectedvolunteer.js: each course's tcList is independent;
+/// the flat public-course list is a single ranking across courses. Identity
+/// matters, even when two course rows have the same course number.
+class VolunteerGroup {
+  VolunteerGroup.course() : kind = CourseKind.fankc;
+  VolunteerGroup.public() : kind = CourseKind.xgxk;
+
+  final CourseKind kind;
+}
+
+/// Only adjacent, non-lab choices in the same server list may trade ranks.
+class VolunteerExchange {
+  VolunteerExchange._(this.current, this.neighbour, this.kind);
+
+  final TeachingClass current;
+  final TeachingClass neighbour;
+  final CourseKind kind;
+
+  static VolunteerExchange? adjacent(
+    List<TeachingClass> list,
+    int index, {
+    required bool up,
+  }) {
+    final target = up ? index - 1 : index + 1;
+    if (target < 0 || target >= list.length) return null;
+    final current = list[index];
+    final neighbour = list[target];
+    final group = current.volunteerGroup;
+    if (group == null ||
+        group != neighbour.volunteerGroup ||
+        current.isTestClass ||
+        neighbour.isTestClass ||
+        current.teachingClassId.isEmpty ||
+        neighbour.teachingClassId.isEmpty ||
+        current.teachingClassId == neighbour.teachingClassId ||
+        current.heldVolunteerGrade.isEmpty ||
+        neighbour.heldVolunteerGrade.isEmpty ||
+        current.heldVolunteerGrade == neighbour.heldVolunteerGrade) {
+      return null;
+    }
+    return VolunteerExchange._(current, neighbour, group.kind);
+  }
+}
+
 /// A teaching class (教学班) — the unit you actually select. Carries every flag
 /// the grab logic depends on: capacity, conflict, test-class, and textbook.
 class TeachingClass {
@@ -347,6 +391,8 @@ class TeachingClass {
     required this.campus,
     required this.electiveBatchCode,
     required this.engpName,
+    this.volunteerGroup,
+    this.linkedExperiment,
     this.raw = const {},
   });
 
@@ -423,6 +469,11 @@ class TeachingClass {
   /// carry the grade but not isChoose.
   bool get isHeld => isChoose || chooseVolunteer.isNotEmpty;
 
+  /// Set only when parsing selected results, never inferred from a course
+  /// number or a category label in the course browser.
+  final VolunteerGroup? volunteerGroup;
+  final TeachingClass? linkedExperiment;
+
   /// Experiment (实验) class attached to a lecture class; the official
   /// selected-volunteer page hides these from the list.
   bool get isTestClass => _flag(raw['isTest']);
@@ -484,7 +535,7 @@ class TeachingClass {
           if (e.value != null &&
               (e.value is! String || (e.value as String).trim().isNotEmpty))
             e.key: e.value,
-      });
+      }, volunteerGroup: volunteerGroup, linkedExperiment: linkedExperiment);
 
   // --- Detail-only convenience reads (straight from [raw], no ctor churn) ---
 
@@ -561,7 +612,14 @@ class TeachingClass {
     return '$prefix$teacherName';
   }
 
-  factory TeachingClass.fromJson(Map<String, dynamic> j) => TeachingClass(
+  factory TeachingClass.fromJson(
+    Map<String, dynamic> j, {
+    VolunteerGroup? volunteerGroup,
+    TeachingClass? linkedExperiment,
+  }) =>
+      TeachingClass(
+        volunteerGroup: volunteerGroup,
+        linkedExperiment: linkedExperiment,
         teachingClassId: _s(j['teachingClassID'] ?? j['teachingClassId']),
         courseNumber: _s(j['courseNumber']),
         courseName: _s(j['courseName']),
@@ -618,6 +676,8 @@ class TeachingClass {
         campus: campus,
         electiveBatchCode: electiveBatchCode,
         engpName: engpName,
+        volunteerGroup: volunteerGroup,
+        linkedExperiment: linkedExperiment,
         raw: raw ?? this.raw,
       );
 }

@@ -182,50 +182,79 @@ class CourseService {
         studentCode: studentCode, electiveBatchCode: batchCode);
     if (!volunteerRound) {
       final res = await _client.getJson(Api.courseResult, query: query);
-      if (!res.ok) return [];
-      return _classesOf(res.dataList);
+      if (!res.ok) throw AppError.fromBusiness(res.code, res.msg);
+      return _classesOf(res.dataList).toList();
     }
     final results = await Future.wait([
       _client.getJson(Api.volunteerResult, query: query),
       _client.getJson(Api.publicCourseResult, query: query),
     ]);
-    final out = <TeachingClass>[];
+    final [courses, public] = results;
+    if (!courses.ok && !public.ok) {
+      throw AppError.fromBusiness(courses.code, courses.msg);
+    }
     final seen = <String>{};
-    for (final res in results) {
-      if (!res.ok) continue;
-      for (final tc in _classesOf(res.dataList)) {
-        if (tc.isTestClass) continue;
-        if (seen.add(tc.teachingClassId)) out.add(tc);
+    final out = <TeachingClass>[];
+    void append(Iterable<TeachingClass> classes) {
+      for (final tc in classes) {
+        if (tc.teachingClassId.isEmpty || seen.add(tc.teachingClassId)) {
+          out.add(tc);
+        }
       }
+    }
+
+    if (courses.ok) append(_classesOf(courses.dataList, byCourse: true));
+    if (public.ok) {
+      append(_classesOf(public.dataList, group: VolunteerGroup.public()));
     }
     return out;
   }
 
-  /// Flattens rows that are either teaching classes or courses with tcList.
-  static List<TeachingClass> _classesOf(List<dynamic> rows) {
-    final out = <TeachingClass>[];
+  /// Keep server order and the original ranking boundaries when flattening.
+  /// Lab rows are displayed under their parent, never dropped or moved alone.
+  static Iterable<TeachingClass> _classesOf(
+    List<dynamic> rows, {
+    bool byCourse = false,
+    VolunteerGroup? group,
+    Map<String, dynamic>? parent,
+  }) sync* {
+    bool isLab(Map row) =>
+        row['isTest']?.toString().trim() == '1' || row['isTest'] == true;
+    final labs = <String, TeachingClass>{};
+    for (final row in rows.whereType<Map>()) {
+      if (!isLab(row)) continue;
+      final lab = TeachingClass.fromJson(row.cast<String, dynamic>());
+      if (lab.teachingClassId.isNotEmpty) labs[lab.teachingClassId] = lab;
+    }
     for (final row in rows.whereType<Map>()) {
       final m = row.cast<String, dynamic>();
       final tcs = m['tcList'];
       if (tcs is List) {
-        for (final t in tcs.whereType<Map>()) {
-          // Carry course-level names down without letting inner nulls clobber them.
-          final tm = t.cast<String, dynamic>();
-          out.add(TeachingClass.fromJson({
-            'courseName': m['courseName'],
-            'courseNumber': m['courseNumber'],
-            'courseNatureName': m['courseNatureName'],
-            'departmentName': m['departmentName'],
-            'credit': m['credit'],
-            for (final e in tm.entries)
-              if (e.value != null) e.key: e.value,
-          }));
-        }
-      } else {
-        out.add(TeachingClass.fromJson(m));
+        yield* _classesOf(
+          tcs,
+          group: byCourse ? VolunteerGroup.course() : group,
+          parent: m,
+        );
+        continue;
       }
+      if (isLab(m)) continue;
+      final testId = m['testTeachingClassID'] ?? m['testTeachingClassId'];
+      yield TeachingClass.fromJson(
+        parent == null
+            ? m
+            : {
+                for (final key in const [
+                  'courseName', 'courseNumber', 'courseNatureName',
+                  'courseTypeName', 'departmentName', 'credit', 'hours',
+                ])
+                  key: parent[key],
+                for (final e in m.entries)
+                  if (e.value != null) e.key: e.value,
+              },
+        volunteerGroup: group,
+        linkedExperiment: labs[testId?.toString().trim()],
+      );
     }
-    return out;
   }
 
   /// Refreshes live capacity for one teaching class. Returns the updated class,
@@ -493,7 +522,7 @@ class CourseService {
         teachingClassId: teachingClassId,
       ),
     );
-    if (!res.ok) return [];
+    if (!res.ok) throw AppError.fromBusiness(res.code, res.msg);
     return res.dataList
         .whereType<Map>()
         .map((e) => TextbookOption.fromJson(e.cast<String, dynamic>()))

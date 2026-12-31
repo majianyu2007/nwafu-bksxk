@@ -239,6 +239,25 @@ Map<String, String> buildDeleteVolunteerParam({
   };
 }
 
+/// selectedvolunteer.js CVExchangeVolunteer.update: unlike add/delete this is
+/// flat JSON without a `data` wrapper, and the ID suffix is uppercase.
+Map<String, String> buildExchangeVolunteerParam({
+  required String studentCode,
+  required String electiveBatchCode,
+  required VolunteerExchange exchange,
+}) =>
+    {
+      'updateParam': jsonEncode({
+        'operationType': '3',
+        'studentCode': studentCode,
+        'electiveBatchCode': electiveBatchCode,
+        'teachingClassID': exchange.current.teachingClassId,
+        'comment': exchange.neighbour.teachingClassId,
+        'teachingClassType': exchange.kind.code,
+        'isMajor': '1',
+      }),
+    };
+
 /// Composes the textbook selection string for needBook / jcxx.
 ///
 /// Per docs/api.notes.md getSelectJcxx(): ordered book: `<bookCode>`,

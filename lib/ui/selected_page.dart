@@ -4,15 +4,19 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../app/providers.dart';
 import '../app/academic_calendar_providers.dart';
+import '../app/providers.dart';
+import '../core/constants.dart';
+import '../core/errors.dart';
 import '../data/academic_calendar.dart';
-import 'academic_calendar_dialog.dart';
+import '../data/enroll_service.dart';
 import '../data/models.dart';
 import '../data/notifications.dart';
 import '../data/param_builders.dart';
+import 'academic_calendar_dialog.dart';
 import 'courses_page.dart';
 import 'layout.dart';
+import 'teaching_class_detail.dart';
 import 'weekly_timetable.dart';
 import 'widgets.dart';
 import 'widgets/glass.dart';
@@ -149,6 +153,7 @@ class SelectedPage extends ConsumerWidget {
     ];
 
     selectedAsync.when(
+      skipLoadingOnRefresh: false,
       loading: () =>
           items.add(const Center(child: CircularProgressIndicator())),
       error: (e, _) => items.add(
@@ -160,12 +165,14 @@ class SelectedPage extends ConsumerWidget {
             title: volunteer ? '还没有填报志愿' : '还没有已选课程',
           ));
         } else {
-          final credits = list.fold<double>(
-              0, (n, tc) => n + (double.tryParse(tc.credit) ?? 0));
+          final summary = volunteer
+              ? '${list.length} 项志愿 · 普通课按课程调序，通识课统一调序。预选不代表选课成功。'
+              : '${list.length} 门，共 ${formatCredit(list.fold<double>(
+                  0, (n, tc) => n + (double.tryParse(tc.credit) ?? 0)))} 学分';
           items.add(Padding(
             padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
             child: Text(
-              '${list.length} 门，共 ${formatCredit(credits)} 学分',
+              summary,
               style: TextStyle(
                   fontSize: 12,
                   color: Theme.of(context).colorScheme.onSurfaceVariant),
@@ -177,8 +184,8 @@ class SelectedPage extends ConsumerWidget {
             spacing: 10,
             runSpacing: 10,
             children: [
-              for (final tc in list)
-                _SelectedCard(key: ValueKey(tc.teachingClassId), tc: tc),
+              for (var i = 0; i < list.length; i++)
+                _SelectedCard(key: ObjectKey(list[i]), list: list, index: i),
             ],
           ));
           items.add(const SizedBox(height: 10));
@@ -342,24 +349,49 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
+enum _Action { exchange, drop, order, cancel, books }
+
+// studentstatus.do identifies only the student. Serialize changes even across
+// cards, and keep the lock when switching away and back during a submission.
+final _selectedActionProvider =
+    StateProvider.family<({String id, bool submitting})?, String>(
+  (ref, accountId) => null,
+);
+
 class _SelectedCard extends ConsumerStatefulWidget {
-  const _SelectedCard({super.key, required this.tc});
-  final TeachingClass tc;
+  const _SelectedCard({
+    super.key,
+    required this.list,
+    required this.index,
+  });
+  final List<TeachingClass> list;
+  final int index;
+  TeachingClass get tc => list[index];
 
   @override
   ConsumerState<_SelectedCard> createState() => _SelectedCardState();
 }
 
 class _SelectedCardState extends ConsumerState<_SelectedCard> {
-  String? _busyAction;
-  bool get _busy => _busyAction != null;
-
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final tc = widget.tc;
     final batch = ref.watch(sessionProvider.select((s) => s.activeBatch));
     final volunteer = batch?.isVolunteerRound == true;
+    final account = ref.watch(activeAccountIdProvider);
+    final active = account == null
+        ? null
+        : ref.watch(_selectedActionProvider(account));
+    final busy = active != null || account == null || tc.teachingClassId.isEmpty;
+    final submitting =
+        active != null && active.id == tc.teachingClassId && active.submitting;
+    final up = volunteer
+        ? VolunteerExchange.adjacent(widget.list, widget.index, up: true)
+        : null;
+    final down = volunteer
+        ? VolunteerExchange.adjacent(widget.list, widget.index, up: false)
+        : null;
     // The server marks selections from other rounds canDelete="0", and a
     // 选后不可退 round (tacticCode 02) disables dropping altogether.
     final roundAllows = batch?.allowsDrop ?? true;
@@ -376,6 +408,8 @@ class _SelectedCardState extends ConsumerState<_SelectedCard> {
     final canCancelBook = (batch?.canDeleteBook ?? false) &&
         (tc.hasBook || tc.needBook == '1' || tc.needBook == '5');
     final meta = [
+      if (tc.courseNumber.isNotEmpty) tc.courseNumber,
+      if (tc.volunteerGroup?.kind == CourseKind.xgxk) '通识志愿',
       if (tc.credit.isNotEmpty) '${tc.credit} 学分',
       if (tc.hours.isNotEmpty) '${tc.hours} 学时',
       if (tc.courseTypeName.isNotEmpty) tc.courseTypeName,
@@ -407,16 +441,17 @@ class _SelectedCardState extends ConsumerState<_SelectedCard> {
                 label: volunteer && tc.heldVolunteerGrade.isNotEmpty
                     ? '第${tc.heldVolunteerGrade}志愿'
                     : '已选',
-                color: Colors.green,
-                icon: Icons.check,
+                color: scheme.primary,
+                icon: volunteer ? Icons.format_list_numbered : Icons.check,
               ),
             ],
           ),
           const SizedBox(height: 4),
-          Text(
-            tc.displayTitle,
-            style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
-          ),
+          if (tc.displayTitle.isNotEmpty)
+            Text(
+              tc.displayTitle,
+              style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
+            ),
           if (placeText.isNotEmpty)
             Text(
               placeText,
@@ -426,6 +461,14 @@ class _SelectedCardState extends ConsumerState<_SelectedCard> {
             Text(
               meta,
               style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
+            ),
+          if (tc.linkedExperiment case final lab?)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                '配套实验：${lab.displayTitle} ${lab.teachingPlace}',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
             ),
           if (tc.isConflict && tc.conflictDesc.isNotEmpty)
             Padding(
@@ -449,31 +492,45 @@ class _SelectedCardState extends ConsumerState<_SelectedCard> {
             runSpacing: 6,
             alignment: WrapAlignment.end,
             children: [
+              if (up != null || down != null)
+                for (final move in [up, down])
+                  if (move != null)
+                    FilledButton.tonalIcon(
+                      onPressed: busy
+                          ? null
+                          : () => _run(_Action.exchange, exchange: move),
+                      icon: Icon(move == up ? Icons.arrow_upward : Icons.arrow_downward,
+                          size: 18),
+                      label: Text(move == up ? '上移' : '下移'),
+                    ),
+              TextButton(
+                onPressed: () => showTeachingClassDetail(context, tc),
+                child: const Text('课程详情'),
+              ),
+              if (tc.hasBook || canCancelBook)
+                TextButton(
+                  onPressed: busy ? null : () => _run(_Action.books),
+                  child: const Text('教材信息'),
+                ),
               if (canOrderBook)
                 OutlinedButton(
-                  onPressed: _busy ? null : _orderBooks,
-                  child: Text(_busyAction == 'order' ? '订购中…' : '订购教材'),
+                  onPressed: busy ? null : () => _run(_Action.order),
+                  child: const Text('订购教材'),
                 ),
               if (canCancelBook)
                 OutlinedButton(
-                  onPressed: _busy ? null : _cancelBooks,
-                  child: Text(_busyAction == 'cancel' ? '处理中…' : '退订教材'),
+                  onPressed: busy ? null : () => _run(_Action.cancel),
+                  child: const Text('退订教材'),
                 ),
               Tooltip(
                 message: dropHint ?? '',
                 child: OutlinedButton.icon(
-                  onPressed: _busy || !canDrop ? null : _confirmDrop,
-                  icon: _busyAction == 'drop'
-                      ? const SizedBox(
-                          height: 16,
-                          width: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : Icon(
-                          Icons.remove_circle_outline,
-                          size: 18,
-                          color: canDrop ? scheme.error : null,
-                        ),
+                  onPressed: busy || !canDrop ? null : () => _run(_Action.drop),
+                  icon: Icon(
+                    Icons.remove_circle_outline,
+                    size: 18,
+                    color: canDrop ? scheme.error : null,
+                  ),
                   label: Text(
                     canDrop ? '退选' : (dropHint ?? '不可退'),
                     style: TextStyle(color: canDrop ? scheme.error : null),
@@ -482,162 +539,277 @@ class _SelectedCardState extends ConsumerState<_SelectedCard> {
               ),
             ],
           ),
+          if (submitting)
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: LinearProgressIndicator(semanticsLabel: '处理中'),
+            ),
         ],
       ),
     );
   }
 
-  Future<void> _confirmDrop() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('退选'),
-        content: Text('确定退选「${widget.tc.courseName}」？'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('退选')),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
+  Future<void> _run(_Action action, {VolunteerExchange? exchange}) async {
+    final account = ref.read(activeAccountIdProvider);
     final session = ref.read(sessionProvider);
     final student = session.student;
     final batch = session.activeBatch;
-    if (student == null || batch == null) return;
+    if (account == null ||
+        student == null ||
+        batch == null ||
+        session.phase != AuthPhase.loggedIn) {
+      return;
+    }
+    final lock = ref.read(_selectedActionProvider(account).notifier);
+    if (lock.state != null) return;
+    final tc = widget.tc;
+    final container = ProviderScope.containerOf(context, listen: false);
+    final scope = ref.read(currentScopeProvider);
+    final studentCode = student.studentCode;
+    final classId = tc.teachingClassId;
+    final list = widget.list;
 
-    setState(() => _busyAction = 'drop');
+    // A confirmation belongs to this exact account, round and list snapshot.
+    bool stillCurrent() =>
+        mounted &&
+        ref.read(activeAccountIdProvider) == account &&
+        ref.read(sessionProvider).phase == AuthPhase.loggedIn &&
+        ref.read(sessionProvider).activeBatch == batch &&
+        ref.read(sessionProvider).student?.studentCode == studentCode &&
+        ref.read(selectedCoursesProvider).asData?.value == list &&
+        ref.read(currentScopeProvider) == scope;
+
+    if (!stillCurrent()) return;
+    final readingBooks = action == _Action.books ||
+        action == _Action.order ||
+        action == _Action.cancel;
+    lock.state = (id: classId, submitting: readingBooks);
+    var submitted = false;
     try {
-      final enroll = ref.read(enrollServiceProvider);
-      final outcome = await enroll.dropCourse(
-        teachingClassId: widget.tc.teachingClassId,
-        studentCode: student.studentCode,
-        batchCode: batch.code,
-      );
-      if (!mounted) return;
-      showToast(
-        context,
-        outcome.message,
-        success: outcome.success ? true : (outcome.pending ? null : false),
-      );
-      if (outcome.success || outcome.pending) {
-        bumpCurrentSelectionRevision(ref);
-      }
-      if (outcome.success) {
-        NotificationService.instance.dropped(
-          courseName: widget.tc.courseName,
-          className: widget.tc.displayTitle,
+      if (action == _Action.books) {
+        final books = await scope.course.fetchTextbookOptions(
+          studentCode: studentCode,
+          batchCode: batch.code,
+          teachingClassId: classId,
         );
-      }
-    } catch (e) {
-      if (!mounted) return;
-      showToast(context, '$e', success: false);
-    } finally {
-      if (mounted) setState(() => _busyAction = null);
-    }
-  }
-
-  Future<void> _orderBooks() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('订购教材'),
-        content: Text('订购「${widget.tc.courseName}」的教材？'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('订购')),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-    final session = ref.read(sessionProvider);
-    final student = session.student;
-    final batch = session.activeBatch;
-    if (student == null || batch == null) return;
-    setState(() => _busyAction = 'order');
-    try {
-      final res = await ref.read(courseServiceProvider).orderTextbooks(
-            studentCode: student.studentCode,
-            batchCode: batch.code,
-            teachingClassId: widget.tc.teachingClassId,
-          );
-      if (!mounted) return;
-      showToast(
-          context, res.ok ? '已订购教材' : (res.msg.isEmpty ? '订购失败' : res.msg),
-          success: res.ok);
-      if (res.ok) bumpCurrentSelectionRevision(ref);
-    } catch (e) {
-      if (mounted) showToast(context, '$e', success: false);
-    } finally {
-      if (mounted) setState(() => _busyAction = null);
-    }
-  }
-
-  /// 退订: the official dialog lists the ordered books and lets the student
-  /// pick which to cancel, with a reason each; modifybook.do czlx=0.
-  Future<void> _cancelBooks() async {
-    final session = ref.read(sessionProvider);
-    final student = session.student;
-    final batch = session.activeBatch;
-    if (student == null || batch == null) return;
-    setState(() => _busyAction = 'cancel');
-    try {
-      final course = ref.read(courseServiceProvider);
-      final allOptions = await fetchAnnotatedTextbookOptions(
-        course: course,
-        info: ref.read(infoServiceProvider),
-        studentCode: student.studentCode,
-        batchCode: batch.code,
-        teachingClassId: widget.tc.teachingClassId,
-      );
-      final options = [for (final o in allOptions) if (o.ordered) o];
-      if (!mounted) return;
-      if (options.isEmpty) {
-        showToast(context, '没有已订购的教材');
+        lock.state = (id: classId, submitting: false);
+        if (stillCurrent()) await _showBooks(books);
         return;
       }
-      final selection = await showAdaptiveSheet<TextbookSelection>(
-        context,
-        scrollControlled: true,
-        builder: (context) => TextbookPicker(
-          options: options,
-          title: '退订教材',
-          subtitle: '取消勾选要退订的教材，并选择不订购原因',
+      if (!batch.canSelect) {
+        showToast(
+          context,
+          batch.noSelectReason.isEmpty ? '当前轮次不可操作' : batch.noSelectReason,
+          success: false,
+        );
+        return;
+      }
+
+      final cancel = action == _Action.cancel;
+      _BookChange? books;
+      final title = switch (action) {
+        _Action.exchange => '调整志愿顺序',
+        _Action.drop => '退选',
+        _Action.order => '订购教材',
+        _Action.cancel => '退订教材',
+        _Action.books => '教材信息',
+      };
+      String describe(TeachingClass row) =>
+          '${row.courseName} ${row.displayTitle.isEmpty ? row.teachingClassId : row.displayTitle}';
+      var details = describe(tc);
+      if (exchange != null) {
+        final other = exchange.neighbour;
+        details = '$details\n第${tc.heldVolunteerGrade}志愿 → 第${other.heldVolunteerGrade}志愿'
+            '\n\n${describe(other)}\n第${other.heldVolunteerGrade}志愿 → 第${tc.heldVolunteerGrade}志愿';
+      } else if (action == _Action.order || cancel) {
+        final options = await fetchAnnotatedTextbookOptions(
+          course: scope.course,
+          info: scope.info,
+          studentCode: studentCode,
+          batchCode: batch.code,
+          teachingClassId: classId,
+        );
+        if (!stillCurrent()) return;
+        lock.state = (id: classId, submitting: false);
+        books = await _pickBooks(options, cancel: cancel);
+        if (books == null || !stillCurrent()) return;
+        details += '\n\n${books.review}';
+      } else if (tc.linkedExperiment case final lab?) {
+        details += '\n配套实验：${describe(lab)}';
+      }
+
+      if (!mounted) return;
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          scrollable: true,
+          title: Text(title),
+          content: Text('${student.name} · ${batch.name}\n\n$details'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(exchange != null ? '确认交换' : '确认$title'),
+            ),
+          ],
         ),
       );
-      if (selection == null || !mounted) return;
-      // Only declined books (bookCode-reason) are sent for a cancellation.
-      final declined = selection.choices.where((c) => !c.order).toList();
-      if (declined.isEmpty) {
-        showToast(context, '没有选择要退订的教材');
+      if (ok != true || !stillCurrent()) return;
+      lock.state = (id: classId, submitting: true);
+      final open = await scope.auth.isBatchOpen(batch.code);
+      if (!mounted || !stillCurrent()) return;
+      if (!open) {
+        showToast(context, '轮次未开放，未提交$title', success: false);
         return;
       }
-      final res = await course.modifyTextbooks(
-        studentCode: student.studentCode,
-        batchCode: batch.code,
-        teachingClassId: widget.tc.teachingClassId,
-        jcxx: buildBookSelection(declined),
-        cancel: true,
-      );
-      if (!mounted) return;
-      showToast(
-          context, res.ok ? '已退订教材' : (res.msg.isEmpty ? '退订失败' : res.msg),
-          success: res.ok);
-      if (res.ok) bumpCurrentSelectionRevision(ref);
-    } catch (e) {
-      if (mounted) showToast(context, '$e', success: false);
+
+      submitted = true;
+      final EnrollOutcome outcome;
+      if (exchange != null) {
+        outcome = await scope.enroll.exchangeVolunteer(
+          exchange: exchange,
+          studentCode: studentCode,
+          batchCode: batch.code,
+        );
+      } else if (action == _Action.drop) {
+        outcome = await scope.enroll.dropCourse(
+          teachingClassId: classId,
+          studentCode: studentCode,
+          batchCode: batch.code,
+        );
+        if (outcome.success) {
+          NotificationService.instance.dropped(
+            courseName: tc.courseName,
+            className: tc.displayTitle,
+          );
+        }
+      } else {
+        final change = books!;
+        final res = change.orderAll
+            ? await scope.course.orderTextbooks(
+                studentCode: studentCode,
+                batchCode: batch.code,
+                teachingClassId: classId,
+              )
+            : await scope.course.modifyTextbooks(
+                studentCode: studentCode,
+                batchCode: batch.code,
+                teachingClassId: classId,
+                jcxx: change.jcxx,
+                cancel: cancel,
+              );
+        outcome = EnrollOutcome(
+          success: res.ok,
+          code: res.code,
+          message: res.ok ? '$title成功' : (res.msg.isEmpty ? '$title失败' : res.msg),
+        );
+      }
+      if (mounted && stillCurrent()) {
+        showToast(context, outcome.message,
+            success: outcome.pending ? null : outcome.success);
+      }
+    } on AppError catch (error) {
+      if (mounted && stillCurrent()) {
+        showToast(context, submitted
+            ? '${error.message}，请刷新核对结果，勿重复提交'
+            : error.message, success: false);
+      }
     } finally {
-      if (mounted) setState(() => _busyAction = null);
+      // Refresh the originating account even if it is no longer visible.
+      // Rejected and ambiguous writes also need authoritative server state.
+      if (submitted) {
+        container.read(selectionDataRevisionProvider(account).notifier).state++;
+      }
+      lock.state = null;
     }
   }
+
+  Future<void> _showBooks(List<TextbookOption> options) => showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      scrollable: true,
+      title: const Text('教材信息'),
+      content: SelectableText(options.isEmpty
+          ? '该教学班暂无教材信息'
+          : options.map((o) => [
+              '${o.bookName} · ${o.ordered ? '已订购' : '未订购'}',
+              if (o.author.isNotEmpty) o.author,
+              if (o.isbn.isNotEmpty) 'ISBN ${o.isbn}',
+              if (o.press.isNotEmpty) o.press,
+              if (o.price.isNotEmpty) '¥${o.price}',
+            ].join('\n')).join('\n\n')),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('关闭'),
+        ),
+      ],
+    ),
+  );
+
+  Future<_BookChange?> _pickBooks(
+    List<TextbookOption> all, {
+    required bool cancel,
+  }) async {
+    final options = [
+      for (final o in all)
+        if (o.ordered == cancel && o.orderable) o,
+    ];
+    if (options.isEmpty) {
+      showToast(context, cancel ? '没有可退订的教材' : '没有可新增订购的教材');
+      return null;
+    }
+    final selection = await showAdaptiveSheet<TextbookSelection>(
+      context,
+      scrollControlled: true,
+      builder: (context) => TextbookPicker(
+        options: options,
+        title: cancel ? '退订教材' : '订购教材',
+        subtitle: cancel
+            ? '取消勾选要退订的教材，并选择不订购原因'
+            : '勾选需要订购的教材。已订购的教材保持不变。',
+      ),
+    );
+    if (!mounted || selection == null) return null;
+    if (!selection.choices.any((c) => c.order != cancel)) {
+      showToast(context, cancel ? '没有选择要退订的教材' : '没有选择要订购的教材');
+      return null;
+    }
+    // selectedvolunteer.js sends every decision for czlx=1 (including prior
+    // orders), but only the declined codes and reasons for czlx=0.
+    final chosen = {for (final c in selection.choices) c.bookCode: c};
+    final choices = <BookChoice>[];
+    final review = <String>[];
+    for (final book in all) {
+      if (!cancel && book.ordered) {
+        choices.add(BookChoice(bookCode: book.bookCode, order: true));
+        continue;
+      }
+      final choice = chosen[book.bookCode];
+      if (choice == null || (cancel && choice.order)) continue;
+      choices.add(choice);
+      if (choice.order) {
+        review.add('订购《${book.bookName}》');
+      } else {
+        final reason = book.reasonCodes
+            .firstWhere((r) => r.code == choice.reasonCode);
+        review.add('${cancel ? '退订' : '不订购'}《${book.bookName}》：${reason.name}');
+      }
+    }
+    return (
+      review: review.join('\n'),
+      orderAll: !cancel &&
+          selection.choices.length == all.length &&
+          selection.choices.every((c) => c.order),
+      jcxx: buildBookSelection(choices),
+    );
+  }
 }
+
+typedef _BookChange = ({String review, bool orderAll, String jcxx});
 
 class _UnsuccessfulCard extends StatelessWidget {
   const _UnsuccessfulCard({required this.entry});

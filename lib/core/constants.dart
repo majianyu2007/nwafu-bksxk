@@ -64,6 +64,7 @@ class Api {
   // ---- Write ops (state-changing) ----
   static const volunteer = '/sys/xsxkapp/elective/volunteer.do';
   static const deleteVolunteer = '/sys/xsxkapp/elective/deleteVolunteer.do';
+  static const exchangeVolunteer = '/sys/xsxkapp/elective/exchangeVolunteer.do';
   static const studentStatus = '/sys/xsxkapp/elective/studentstatus.do';
 
   // ---- Textbook ----

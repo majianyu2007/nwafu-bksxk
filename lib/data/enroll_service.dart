@@ -1,4 +1,4 @@
-/// Enrollment: add (grab), drop, and post-operation status polling.
+/// Enrollment: add (grab), drop, exchange volunteers and poll processing status.
 ///
 /// The add path is deliberately split into "resolve" (build the exact param,
 /// possibly needing a test class / textbook string) and "submit" (fire
@@ -13,7 +13,7 @@ import 'api_client.dart';
 import 'models.dart';
 import 'param_builders.dart';
 
-/// Outcome of an add/drop submission.
+/// Outcome of an enrollment submission.
 class EnrollOutcome {
   EnrollOutcome({
     required this.success,
@@ -119,29 +119,56 @@ class EnrollService {
       query: form,
       addTimestamp: true,
     );
+    return _finishChange(res, studentCode, '退选');
+  }
+
+  /// selectedvolunteerBS.js issues a GET despite this being a mutation.
+  /// Swapping a second time undoes the first swap: never replay on re-login.
+  Future<EnrollOutcome> exchangeVolunteer({
+    required VolunteerExchange exchange,
+    required String studentCode,
+    required String batchCode,
+  }) async {
+    final res = await _client.getJson(
+      Api.exchangeVolunteer,
+      query: buildExchangeVolunteerParam(
+        studentCode: studentCode,
+        electiveBatchCode: batchCode,
+        exchange: exchange,
+      ),
+      allowRelogin: false,
+    );
+    return _finishChange(res, studentCode, '调整志愿');
+  }
+
+  Future<EnrollOutcome> _finishChange(
+    ApiResult res,
+    String studentCode,
+    String action,
+  ) async {
     if (!res.ok) {
       return EnrollOutcome(
         success: false,
         code: res.code,
-        message: res.msg.isEmpty ? '退选失败' : res.msg,
+        message: res.msg.isEmpty ? '$action失败' : res.msg,
       );
     }
-    // Like adds, drops are queued server-side; the official page waits for
+    // Like adds, these changes are queued; the official page waits for
     // studentstatus.do before reporting the outcome.
     final status = await confirmStatus(studentCode);
     if (status.code == '1') {
       return EnrollOutcome(
         success: true,
         code: status.code,
-        message: status.msg.isEmpty ? '退选成功' : status.msg,
+        message: status.msg.isEmpty ? '$action成功' : status.msg,
       );
     }
     return EnrollOutcome(
       success: false,
       code: status.code,
       message: status.code == '-1'
-          ? (status.msg.isEmpty ? '退选未成功' : status.msg)
-          : '已提交退选，服务器还在处理，稍后刷新查看结果',
+          ? (status.msg.isEmpty ? '$action未成功' : status.msg)
+          : '已提交$action，服务器还在处理，稍后刷新查看结果',
       pending: status.code != '-1',
     );
   }
