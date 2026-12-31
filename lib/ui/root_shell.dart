@@ -15,6 +15,7 @@ import '../core/web_env.dart';
 import '../data/background.dart';
 import '../data/models.dart';
 import '../data/notifications.dart';
+import 'campus_services_page.dart';
 import 'courses_page.dart';
 import 'degree_page.dart';
 import 'free_rooms_page.dart';
@@ -1087,8 +1088,15 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
         icon: Icons.school_outlined,
         title: '学业进度',
         subtitle: '培养方案学分完成度与缺口',
-        keywords: 'degree xueye 学业 培养方案 学分 毕业',
+        keywords: 'degree xueye 学业 学业完成查询 培养方案 个人方案查询 学分 毕业',
         onTap: () => widget.onPushPage(const DegreePage()),
+      ),
+      (
+        icon: Icons.apps_outlined,
+        title: '校园服务',
+        subtitle: '搜索一网通办服务',
+        keywords: '服务大厅 校园 一网通办 ehall',
+        onTap: () => widget.onPushPage(const CampusServicesPage()),
       ),
       (
         icon: Icons.meeting_room_outlined,
