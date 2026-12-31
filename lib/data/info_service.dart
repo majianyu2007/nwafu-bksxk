@@ -7,6 +7,7 @@
 library;
 
 import '../core/constants.dart';
+import '../core/errors.dart';
 import 'api_client.dart';
 import 'models.dart';
 import 'param_builders.dart';
@@ -25,9 +26,59 @@ class InfoService {
       auth: false,
       query: {'pageSize': '10', 'pageNumber': '1'},
     );
-    if (!res.ok || res.data is! Map) return PublicInfo.empty;
+    if (!res.ok) throw AppError.fromBusiness(res.code, res.msg);
+    if (res.data is! Map) return PublicInfo.empty;
     return PublicInfo.fromJson((res.data as Map).cast<String, dynamic>());
   }
+
+  // publicinfo.js starts at page 0, unlike the homepage aggregate.
+  Future<({List<Notice> rows, int totalCount})> fetchNoticePage({
+    int pageNumber = 0,
+    int pageSize = 10,
+  }) async {
+    final res = await _client.getJson(
+      '/sys/xsxkapp/publicinfo/notice.do',
+      auth: false,
+      query: {'pageSize': '$pageSize', 'pageNumber': '$pageNumber'},
+    );
+    if (!res.ok) throw AppError.fromBusiness(res.code, res.msg);
+    return (
+      rows: [
+        for (final row in res.dataList.whereType<Map>())
+          Notice.fromJson(row.cast<String, dynamic>()),
+      ],
+      totalCount: res.totalCount,
+    );
+  }
+
+  /// problem.do returns all questions in display order; wid can be null.
+  Future<List<ProblemEntry>> fetchProblems() async {
+    final res = await _client.getJson(
+      '/sys/xsxkapp/publicinfo/problem.do',
+      auth: false,
+    );
+    if (!res.ok) throw AppError.fromBusiness(res.code, res.msg);
+    return [
+      for (final row in res.dataList.whereType<Map>())
+        ProblemEntry.fromJson(row.cast<String, dynamic>()),
+    ];
+  }
+
+  /// The official *default/content.do template supplies the download URL;
+  /// content.js appends only the notice id. Never open a server-supplied
+  /// filename as a URL or send another deployment's ids to the school.
+  Uri? noticeAttachmentUri(Notice notice) {
+    if (_client.origin != Env.defaultOrigin ||
+        notice.filename.trim().isEmpty ||
+        !_noticeId.hasMatch(notice.wid)) {
+      return null;
+    }
+    return Uri.parse(
+      '${Env.defaultOrigin}/xsxkapp/sys/xsxkapp/publicinfo/downfile.do',
+    ).replace(queryParameters: {'tzggwid': notice.wid});
+  }
+
+  static final _noticeId = RegExp(r'^[A-Za-z0-9_-]+$');
 
   /// Fetches a single notice by id (notice/view.do). Returns null when the
   /// server has no body for [wid].
@@ -37,7 +88,8 @@ class InfoService {
       auth: false,
       query: buildNoticeViewQuery(wid: wid, timestamp: ApiClient.nowStamp()),
     );
-    if (!res.ok || res.data is! Map) return null;
+    if (!res.ok) throw AppError.fromBusiness(res.code, res.msg);
+    if (res.data is! Map) return null;
     return Notice.fromJson((res.data as Map).cast<String, dynamic>());
   }
 

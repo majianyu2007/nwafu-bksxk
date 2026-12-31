@@ -10,6 +10,7 @@ import '../app/providers.dart';
 import '../data/models.dart';
 import '../data/monitor_engine.dart';
 import 'batch_pick_dialog.dart';
+import 'bulletins_page.dart';
 import 'layout.dart';
 import 'selection_details.dart';
 import 'widgets.dart';
@@ -366,134 +367,65 @@ class _NoticesCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final infoAsync = ref.watch(publicInfoProvider);
+    final result = ref.watch(publicInfoProvider);
+    final info = result.valueOrNull;
     final scheme = Theme.of(context).colorScheme;
+
+    Widget link(BulletinSection section) => TextButton.icon(
+          icon: Icon(section == BulletinSection.notices
+              ? Icons.campaign_outlined
+              : Icons.help_outline),
+          label: Text(section == BulletinSection.notices ? '全部公告' : '常见问题'),
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => BulletinsPage(section: section),
+            ),
+          ),
+        );
+
     return GlassCard(
-      padding: const EdgeInsets.all(16),
-      child: infoAsync.when(
-          loading: () => const LinearProgressIndicator(),
-          error: (error, _) => Row(
-            children: [
-              Icon(Icons.cloud_off_outlined, color: scheme.error),
-              const SizedBox(width: 8),
-              const Expanded(child: Text('公告加载失败')),
-              TextButton(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // The two lists are independent of the homepage response.
+          Wrap(spacing: 8, children: BulletinSection.values.map(link).toList()),
+          if (result.isLoading) const LinearProgressIndicator(),
+          if (result.hasError)
+            NoticeStrip(
+              text: '公告加载失败',
+              icon: Icons.cloud_off_outlined,
+              error: true,
+              margin: EdgeInsets.zero,
+              action: TextButton(
                 onPressed: () => ref.invalidate(publicInfoProvider),
                 child: const Text('重试'),
               ),
+            ),
+          if (info != null) ...[
+            if (info.notices.isEmpty)
+              Text('暂无公告', style: TextStyle(color: scheme.onSurfaceVariant))
+            else
+              for (final n in info.notices.take(7))
+                BulletinTile.notice(n, compact: true),
+            if (info.problems.isNotEmpty) ...[
+              const Divider(height: 20),
+              for (final p in info.problems)
+                BulletinTile.problem(p, compact: true),
             ],
-          ),
-          data: (info) => Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (info.notices.isEmpty)
-                Text('暂无公告',
-                    style: TextStyle(color: scheme.onSurfaceVariant))
-              else
-                for (final n in info.notices.take(7))
-                  ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(n.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                    subtitle: n.timeDescription.isEmpty ? null : Text(n.timeDescription),
-                    trailing: const Icon(Icons.chevron_right, size: 18),
-                    onTap: () => _showNoticeDetail(context, ref, n),
-                  ),
-              if (info.problems.isNotEmpty) ...[
-                const Divider(height: 20),
-                Text('常见问题',
-                    style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 13,
-                        color: scheme.onSurfaceVariant)),
-                for (final p in info.problems)
-                  ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(p.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                    trailing: const Icon(Icons.chevron_right, size: 18),
-                    onTap: () => _showProblem(context, p),
-                  ),
-              ],
-              if (!info.consult.isEmpty) ...[
-                const Divider(height: 20),
-                Text(
-                  [
-                    if (info.consult.unitName.isNotEmpty) info.consult.unitName,
-                    if (info.consult.phoneNumber.isNotEmpty) info.consult.phoneNumber,
-                    if (info.consult.callPhoneNumber.isNotEmpty) info.consult.callPhoneNumber,
-                    if (info.consult.email.isNotEmpty) info.consult.email,
-                    if (info.consult.qqNumber.isNotEmpty) 'QQ ${info.consult.qqNumber}',
-                  ].join('  '),
-                  style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-                ),
-              ],
+            if (!info.consult.isEmpty) ...[
+              const Divider(height: 20),
+              Text(
+                [
+                  if (info.consult.unitName.isNotEmpty) info.consult.unitName,
+                  if (info.consult.phoneNumber.isNotEmpty) info.consult.phoneNumber,
+                  if (info.consult.callPhoneNumber.isNotEmpty) info.consult.callPhoneNumber,
+                  if (info.consult.email.isNotEmpty) info.consult.email,
+                  if (info.consult.qqNumber.isNotEmpty) 'QQ ${info.consult.qqNumber}',
+                ].join('  '),
+                style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+              ),
             ],
-          ),
-        ),
-    );
-  }
-
-  void _showNoticeDetail(BuildContext context, WidgetRef ref, Notice notice) {
-    final info = ref.read(publicInfoServiceProvider);
-    final detailFuture = info.fetchNoticeDetail(notice.wid);
-    showAdaptiveSheet<void>(
-      context,
-      builder: (_) => FutureBuilder<Notice?>(
-        future: detailFuture,
-        builder: (context, snapshot) {
-          final n = snapshot.data ?? notice;
-          final body = snapshot.connectionState == ConnectionState.waiting
-              ? null
-              : snapshot.hasError && n.content.isEmpty
-              ? '公告详情加载失败，请稍后重试'
-              : (n.content.isEmpty ? '暂无内容' : n.content);
-          return _TextSheet(
-            title: n.title,
-            caption: n.timeDescription,
-            body: body,
-          );
-        },
-      ),
-    );
-  }
-
-  void _showProblem(BuildContext context, ProblemEntry p) {
-    showAdaptiveSheet<void>(
-      context,
-      builder: (_) => _TextSheet(
-          title: p.title, caption: p.timeDescription, body: p.content),
-    );
-  }
-}
-
-class _TextSheet extends StatelessWidget {
-  const _TextSheet({required this.title, required this.caption, this.body});
-  final String title;
-  final String caption;
-  final String? body;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(title,
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-          if (caption.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(caption,
-                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12)),
           ],
-          const SizedBox(height: 16),
-          if (body == null)
-            const Center(child: CircularProgressIndicator())
-          else
-            Flexible(child: SingleChildScrollView(child: SelectableText(body!))),
         ],
       ),
     );
