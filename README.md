@@ -40,11 +40,19 @@ off-campus access (`vpn.nwafu.edu.cn`).
   new grade send a notification. Class and exam reminders.
 - **Calendar** — sync to a dedicated 「西农课表」 system calendar (Android/iOS) or
   export `.ics` (all platforms), with configurable alarms.
-- **More** — free classrooms (空教室) by day and period, grade CSV export, GPA
+- **Study spaces** — 空教室 checks five blocks or any contiguous range of periods 1–11. Failed blocks remain unknown; retry them without dropping results for the rest of the day.
+- **Degree requirements** — 学业进度 → 查看个人方案 shows the school's course groups and required credits offline. Search by group or filter by course type, availability and remaining requirements.
+- **More** — grade CSV export, GPA
   trend, hide-scores toggle, Android home-screen widget for the current/next class,
   liquid-glass interface (can be turned off).
 
 ## Course selection
+
+Web users: update the [companion script](https://mjy.js.org/nwafu-bksxk/bksxk-web-bridge.user.js) to **1.5.3 or later** and refresh. Older scripts lose part of the login session and can show HTTP 401 even on campus.
+
+- **学分推荐** — see unmet requirements and matching classes in the current filtered results. Enrolled credits are not treated as earned. Open a suggestion to check the class and decide whether to enroll.
+- **教材清单** — in 已选课程, search by title, author, ISBN or course. Copy the visible bibliography or export a CSV without personal identifiers. This does not order textbooks.
+- **已选课程** — review textbooks and reorder eligible pre-selection preferences after confirmation. The school decides which actions are open in each round.
 
 - **Full selection workflow in-app** — browse all course kinds (推荐/方案内/方案外/公选/重修/体育/辅修/全校), search, expand teaching classes, view full detail, select, and drop. No browser needed.
 - **Accurate selection structs** — `volunteer.do` is built from the teaching-class flags: a class with `hasTest` must carry a chosen `testTeachingClassID`; a class needing textbook ordering must carry a `needBook` string. The app refuses to submit an incomplete/wrong struct rather than silently failing (enforced + unit-tested).
@@ -65,6 +73,8 @@ off-campus access (`vpn.nwafu.edu.cn`).
 - **Beautiful, adaptive UI** — Material 3, light/dark/system with a one-tap toggle and accent-color presets, plus platform dynamic color where available.
 
 ## Platforms and release status
+
+On macOS, the first upgrade may ask for access to existing Keychain items as they are migrated. Subsequent launches unlock one local key for encrypted credentials. Declining access does not enable plain-text storage; restart the app to try again.
 
 See [PLATFORMS.md](PLATFORMS.md) for architecture choices, limitations and
 validation status. The release workflow now defines Android ARM32/ARM64/x64,
