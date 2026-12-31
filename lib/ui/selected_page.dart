@@ -17,6 +17,7 @@ import 'academic_calendar_dialog.dart';
 import 'courses_page.dart';
 import 'layout.dart';
 import 'teaching_class_detail.dart';
+import 'textbook_page.dart';
 import 'weekly_timetable.dart';
 import 'widgets.dart';
 import 'widgets/glass.dart';
@@ -111,6 +112,34 @@ final returnResultsProvider = FutureProvider.autoDispose<List<DropLogEntry>>((
 class SelectedPage extends ConsumerWidget {
   const SelectedPage({super.key});
 
+  void _showTextbooks(BuildContext context, WidgetRef ref, List<TeachingClass> list) {
+    final session = ref.read(sessionProvider);
+    final student = session.student?.studentCode;
+    final batch = session.activeBatch;
+    if (student == null || batch == null) return;
+    final account = ref.read(activeAccountIdProvider);
+    final service = ref.read(courseServiceProvider);
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => Consumer(builder: (context, ref, _) {
+        if (ref.watch(activeAccountIdProvider) != account ||
+            ref.watch(selectedCoursesProvider).asData?.value != list) {
+          return Scaffold(
+            appBar: AppBar(),
+            body: const Center(child: Text('已选课程已更新，请返回重新打开教材清单。')),
+          );
+        }
+        return TextbookPage(
+          classes: list,
+          fetch: (id) => service.fetchClassTextbooks(
+            studentCode: student,
+            batchCode: batch.code,
+            teachingClassId: id,
+          ),
+        );
+      }),
+    ));
+  }
+
   Future<void> _refreshAll(WidgetRef ref) async {
     final refreshes = <Future<Object?>>[
       ref.refresh(selectedCoursesProvider.future),
@@ -133,22 +162,17 @@ class SelectedPage extends ConsumerWidget {
     final volunteer = batch?.isVolunteerRound == true;
 
     final items = <Widget>[
-      PageHeader(
-        title: '我的',
-        padding: const EdgeInsets.fromLTRB(4, 8, 0, 0),
-        actions: [
-          IconButton(
-            onPressed: () => _refreshAll(ref),
-            icon: const Icon(Icons.refresh),
-            tooltip: '刷新',
-          ),
-        ],
-      ),
-      const SizedBox(height: 4),
       _SectionHeader(
         icon: Icons.checklist,
         title: volunteer ? '已填报志愿' : '已选课程',
-        onRefresh: () => ref.invalidate(selectedCoursesProvider),
+        action: !volunteer && selectedAsync.asData?.value.isNotEmpty == true
+            ? TextButton.icon(
+                onPressed: () => _showTextbooks(context, ref, selectedAsync.requireValue),
+                icon: const Icon(Icons.menu_book_outlined, size: 18),
+                label: const Text('教材清单'),
+              )
+            : null,
+        onRefresh: () => _refreshAll(ref),
       ),
     ];
 
@@ -315,11 +339,13 @@ class _SectionHeader extends StatelessWidget {
     required this.icon,
     required this.title,
     required this.onRefresh,
+    this.action,
   });
 
   final IconData icon;
   final String title;
   final VoidCallback onRefresh;
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) {
@@ -329,14 +355,14 @@ class _SectionHeader extends StatelessWidget {
         children: [
           Icon(icon, size: 20),
           const SizedBox(width: 8),
-          Text(
+          Expanded(child: Text(
             title,
             style: Theme.of(context)
                 .textTheme
                 .titleMedium
                 ?.copyWith(fontWeight: FontWeight.w700),
-          ),
-          const Spacer(),
+          )),
+          ?action,
           IconButton(
             onPressed: onRefresh,
             icon: const Icon(Icons.refresh, size: 20),

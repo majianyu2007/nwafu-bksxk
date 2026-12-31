@@ -507,9 +507,23 @@ class CourseService {
     return (res.data as Map).cast<String, dynamic>();
   }
 
-  /// Fetches the textbook options for a teaching class (queryxsjxbbook.do).
-  /// Returns the raw rows; [TextbookOption.fromJson] wraps them.
+  /// Only rows with a school book code are valid ordering options.
   Future<List<TextbookOption>> fetchTextbookOptions({
+    required String studentCode,
+    required String batchCode,
+    required String teachingClassId,
+  }) async {
+    final books = await fetchClassTextbooks(
+      studentCode: studentCode,
+      batchCode: batchCode,
+      teachingClassId: teachingClassId,
+    );
+    books.removeWhere((book) => book.bookCode.isEmpty);
+    return books;
+  }
+
+  /// A catalogue entry can still identify an edition without an order code.
+  Future<List<TextbookOption>> fetchClassTextbooks({
     required String studentCode,
     required String batchCode,
     required String teachingClassId,
@@ -526,7 +540,7 @@ class CourseService {
     return res.dataList
         .whereType<Map>()
         .map((e) => TextbookOption.fromJson(e.cast<String, dynamic>()))
-        .where((t) => t.bookCode.isNotEmpty)
+        .where((t) => t.bookCode.isNotEmpty || t.bookName.isNotEmpty || t.isbn.isNotEmpty)
         .toList();
   }
 

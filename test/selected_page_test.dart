@@ -316,6 +316,28 @@ void main() {
     expect(client.exchanges, isEmpty);
   });
 
+  testWidgets('bibliography never writes orders and retires a stale list', (
+    tester,
+  ) async {
+    final client = _Client()
+      ..courses = const [
+        {'teachingClassID': 'T', 'courseName': '物理', 'hasBook': '1'},
+      ];
+    final container = await _show(tester, client, volunteer: false);
+    await tester.tap(find.text('教材清单'));
+    await tester.pumpAndSettle();
+    expect(find.text('已订教材'), findsOneWidget);
+    await tester.tap(find.text('未订购'));
+    await tester.pumpAndSettle();
+    expect(find.text('已订教材'), findsNothing);
+    expect(find.text('理论教材'), findsOneWidget);
+    container.invalidate(selectedCoursesProvider);
+    await tester.pumpAndSettle();
+    expect(find.text('理论教材'), findsNothing);
+    expect(find.textContaining('重新打开教材清单'), findsOneWidget);
+    expect(client.textbookWrites, isEmpty);
+  });
+
   testWidgets(
     'normal selected classes show linked labs and preserve prior orders',
     (tester) async {
