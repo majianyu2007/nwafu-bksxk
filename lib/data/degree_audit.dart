@@ -186,6 +186,7 @@ class DegreePlan {
     required this.earned,
     this.selected,
     this.computedAt = '',
+    this.cohort = '',
     this.groups = const [],
   });
 
@@ -202,6 +203,9 @@ class DegreePlan {
 
   /// When the school last computed the audit (CZSJ), as the server wrote it.
   final String computedAt;
+
+  /// Current plan cohort (XZNJ). May differ from the matriculation year.
+  final String cohort;
 
   /// Top-level groups (with children).
   final List<DegreeGroup> groups;
@@ -245,6 +249,7 @@ class DegreePlan {
     'earned': earned,
     'selected': selected,
     'computedAt': computedAt,
+    'cohort': cohort,
     'groups': [for (final g in groups) g.toJson()],
   };
 
@@ -256,6 +261,7 @@ class DegreePlan {
     earned: (j['earned'] as num).toDouble(),
     selected: (j['selected'] as num?)?.toDouble(),
     computedAt: (j['computedAt'] as String?) ?? '',
+    cohort: (j['cohort'] as String?) ?? '',
     groups: [
       for (final g in j['groups'] as List)
         DegreeGroup.fromJson(g as Map<String, dynamic>),
@@ -287,6 +293,7 @@ class DegreePlan {
       earned: audit == null ? _num(plan['YWCXF']) : _num(audit['WCXF']),
       selected: selected,
       computedAt: _str(audit?['CZSJ']),
+      cohort: _str(plan['XZNJ']),
       groups: buildDegreeTree(flat),
     );
   }

@@ -5,6 +5,7 @@ import 'package:nwafu_bksxk/data/course_service.dart';
 import 'package:nwafu_bksxk/data/degree_audit.dart';
 import 'package:nwafu_bksxk/data/edu_models.dart';
 import 'package:nwafu_bksxk/data/models.dart';
+import 'package:nwafu_bksxk/data/plan_courses.dart';
 
 const _category = '艺术鉴赏与审美体验-2025版';
 const _credits = CreditInfo(
@@ -81,6 +82,84 @@ DegreeGroup _group(
 );
 
 void main() {
+  test('next regular semester follows the school year, not a browsed term', () {
+    expect(planSemester('2025', '2026-2027-1', next: true), 4);
+    expect(planSemester('2025级', '2026-2027-2', next: true), 5);
+    expect(planSemester('2025', '2026-2027-3', next: true), 5);
+    expect(planSemester('2025', '2026-2027-3'), isNull);
+    expect(planSemester('2025', '2026-2027-2'), 4);
+    expect(planSemester('2025', '2026-2028-1'), isNull);
+    expect(planSemester('', '2026-2027-2'), isNull);
+    expect(planSemester('2025', 'batch:X'), isNull);
+  });
+
+  test(
+    'plan checklist prioritizes unmet requirements, not names or open seats alone',
+    () {
+      PlanCourse course(String id, String group, [String term = '4']) =>
+          PlanCourse.fromRow({
+            'KCH': id,
+            'KCM': '同名课',
+            'KZH': group,
+            'XDXQ': term,
+          });
+      final plan = _plan([
+        _group('核心', id: 'core', nature: '必修'),
+        _group('专业', id: 'elective', nature: '选修'),
+        _group('已满', id: 'done', passed: true),
+      ]);
+      final classes = CourseService.rowsFromJson([
+        _class('Z', {'numberOfSelected': 20}),
+        _class('conflict', {'courseNumber': 'Z', 'isConflict': '1'}),
+        _class('wrong', {'courseNumber': 'Z', 'electiveBatchCode': 'X'}),
+        _class('D', {'chooseVolunteer': '1'}),
+        _class('A', {'isConflict': null}),
+        _class('better', {'courseNumber': 'A', 'numberOfSelected': 16}),
+        _class('other', {'courseName': '同名课'}),
+      ]);
+      final picks = semesterPicks(
+        plan: plan,
+        semester: 4,
+        batch: ElectiveBatch.fromJson({'code': 'B'}),
+        courses: [
+          course('A', 'elective', '3,4'),
+          course('A', 'elective'),
+          course('B', 'done'),
+          course('C', 'core', '3'),
+          course('D', 'core'),
+          course('E', 'core'),
+          course('F', 'core'),
+          course('G', 'none'),
+          course('Z', 'core'),
+        ],
+        grades: const [
+          GradeRecord(
+            termCode: '2025-2026-1',
+            termName: '秋',
+            courseName: '同名课',
+            courseCode: 'E',
+            credit: 1,
+            scoreText: '通过',
+          ),
+        ],
+        selected: [TeachingClass.fromJson(_class('F'))],
+        offers: {
+          CourseKind.fankc: classes,
+          CourseKind.tjkc: classes,
+          CourseKind.qxkc: CourseService.rowsFromJson([_class('G')]),
+        },
+      );
+      expect(picks.map((p) => p.course.code), ['Z', 'A', 'G']);
+      expect(picks.first.matches, isEmpty);
+      expect(picks.first.blocked, containsAll(['时间冲突', '已满', '不可选']));
+      expect(picks[1].matches.map((m) => m.tc.teachingClassId), [
+        'better',
+        'A',
+      ]);
+      expect(picks.last.matches, isEmpty);
+    },
+  );
+
   test(
     'matching identities must be nonempty and exact; use only the right plan',
     () {

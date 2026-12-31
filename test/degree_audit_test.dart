@@ -121,6 +121,7 @@ void main() {
       final back = DegreeAudit.decode(audit.encode())!;
       expect(back.syncedAt, audit.syncedAt);
       final plan = back.plans.single;
+      expect(plan.cohort, '2025');
       expect(plan.earned, 51);
       expect(
         plan.allGroups

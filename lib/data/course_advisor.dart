@@ -6,6 +6,7 @@ import '../core/constants.dart';
 import 'degree_audit.dart';
 import 'edu_models.dart';
 import 'models.dart';
+import 'plan_courses.dart';
 
 bool sameStudent(String? studentCode, String? eduUsername) =>
     studentCode != null &&
@@ -141,6 +142,12 @@ class _Taken {
     }
   }
 
+  bool includes(PlanCourse course) =>
+      _codes.contains(course.code) ||
+      (course.code.isEmpty ? _titles : _uncodedTitles).contains(
+        _key(stripCourseTag(course.name)),
+      );
+
   bool contains(CourseRow row, TeachingClass tc) {
     if (_classes.contains(tc.teachingClassId) ||
         _codes.contains(row.courseNumber) ||
@@ -157,6 +164,161 @@ class _Taken {
     return names.contains(_key(stripCourseTag(row.courseName))) ||
         names.contains(_key(stripCourseTag(tc.courseName)));
   }
+}
+
+/// The school numbers autumn and spring 1 and 2. A short summer term
+/// does not advance the numbered curriculum. Never derive cohort from ID.
+int? planSemester(String cohort, String term, {bool next = false}) {
+  final year = int.tryParse(cohort.trim().replaceFirst(RegExp(r'级$'), ''));
+  final parts = RegExp(r'^(\d{4})-(\d{4})-([123])$').firstMatch(term);
+  if (year == null || year < 1900 || parts == null) return null;
+  final start = int.parse(parts[1]!);
+  if (int.parse(parts[2]!) != start + 1 || (!next && parts[3] == '3')) {
+    return null;
+  }
+  final n = (start - year) * 2 + (parts[3] == '1' ? 1 : 2) + (next ? 1 : 0);
+  return n > 0 ? n : null;
+}
+
+typedef ClassMatch = ({
+  CourseKind kind,
+  TeachingClass tc,
+  int? seats,
+  bool checked,
+});
+
+class SemesterPick {
+  SemesterPick(this.course, this.nature, this.group);
+  final PlanCourse course;
+  final String nature;
+  final DegreeGroup? group;
+  final matches = <ClassMatch>[];
+  final blocked = <String>{};
+
+  int get priority => nature == '必修'
+      ? 0
+      : group?.short == true
+      ? 1
+      : 2;
+}
+
+String? _blocked(TeachingClass tc, String batchCode) {
+  if (tc.teachingClassId.isEmpty ||
+      tc.isTestClass ||
+      tc.isHeld ||
+      (tc.electiveBatchCode.isNotEmpty && tc.electiveBatchCode != batchCode) ||
+      const {'0', 'false'}.contains('${tc.raw['canSelect']}')) {
+    return '不可选';
+  }
+  if (tc.isConflict || tc.conflictDesc.isNotEmpty) return '时间冲突';
+  return null;
+}
+
+bool _checked(TeachingClass tc) =>
+    const {'0', 'false'}.contains('${tc.raw['isConflict']}');
+
+/// Build the checklist from the curriculum, not the visible search results.
+/// Only exact course numbers can lead to a selectable class. Empty [offers]
+/// also supports planning before the next round opens.
+List<SemesterPick> semesterPicks({
+  required DegreePlan plan,
+  required List<PlanCourse> courses,
+  required int semester,
+  required List<GradeRecord> grades,
+  required List<TeachingClass> selected,
+  required ElectiveBatch batch,
+  required Map<CourseKind, List<CourseRow>> offers,
+}) {
+  final taken = _Taken();
+  for (final g in grades) {
+    if (g.passed && g.scoreText.isNotEmpty) {
+      taken.add(g.courseCode, g.courseName);
+    }
+  }
+  for (final tc in selected) {
+    taken.add(tc.courseNumber, tc.courseName, tc.teachingClassId);
+    final lab = tc.linkedExperiment;
+    if (lab != null) {
+      taken.add(lab.courseNumber, lab.courseName, lab.teachingClassId);
+    }
+  }
+  final groups = {
+    for (final g in plan.allGroups)
+      if (g.id.isNotEmpty) g.id: g,
+  };
+  final picks = <String, SemesterPick>{};
+  for (final c in courses) {
+    if (!c.semesters.contains(semester) || taken.includes(c)) continue;
+    final group = groups[c.groupId];
+    final nature = c.nature.isNotEmpty ? c.nature : group?.nature ?? '';
+    if (nature != '必修' &&
+        group != null &&
+        (group.passed || (group.goal > 0 && !group.short))) {
+      continue;
+    }
+    final key = c.code.isEmpty ? 'uncoded:${c.groupId}:${c.name}' : c.code;
+    final pick = SemesterPick(c, nature, group);
+    if (pick.priority < (picks[key]?.priority ?? 3)) picks[key] = pick;
+  }
+  final seen = <String>{};
+  for (final entry in offers.entries) {
+    final kind = entry.key;
+    if (!batch.showsKind(kind) ||
+        kind.isBrowseOnly ||
+        kind == CourseKind.fawkc ||
+        kind == CourseKind.cxkc ||
+        (kind == CourseKind.fxkc) != (plan.kind == '辅修')) {
+      continue;
+    }
+    for (final row in entry.value) {
+      final pick = picks[row.courseNumber];
+      if (pick == null) continue;
+      if (row.isHeld) {
+        picks.remove(row.courseNumber);
+        continue;
+      }
+      for (final tc in row.teachingClasses) {
+        if (tc.courseNumber.isNotEmpty && tc.courseNumber != row.courseNumber) {
+          continue;
+        }
+        if (taken.contains(row, tc)) {
+          picks.remove(row.courseNumber);
+          break;
+        }
+        final seats = availableSeats(
+          tc,
+          volunteerRound: batch.isVolunteerRound,
+        );
+        final reason = _blocked(tc, batch.code) ?? (seats == 0 ? '已满' : null);
+        if (reason != null) {
+          pick.blocked.add(reason);
+        } else if (seen.add(tc.teachingClassId)) {
+          pick.matches.add((
+            kind: kind,
+            tc: tc,
+            seats: seats,
+            checked: _checked(tc),
+          ));
+        }
+      }
+    }
+  }
+  final result = picks.values.toList();
+  for (final pick in result) {
+    pick.matches.sort((a, b) {
+      if (a.checked != b.checked) return a.checked ? -1 : 1;
+      return (b.seats ?? -1).compareTo(a.seats ?? -1);
+    });
+  }
+  result.sort((a, b) {
+    final priority = a.priority.compareTo(b.priority);
+    if (priority != 0) return priority;
+    if (a.matches.isEmpty != b.matches.isEmpty) {
+      return a.matches.isEmpty ? 1 : -1;
+    }
+    return a.course.code.compareTo(b.course.code);
+  });
+  return result;
 }
 
 /// Non-overlapping audit gaps. A parent flagged as passed can contain
@@ -264,15 +426,7 @@ List<CourseSuggestion> suggestCourses({
   for (final row in rows) {
     if (row.isHeld) continue;
     for (final tc in row.teachingClasses) {
-      if (tc.teachingClassId.isEmpty ||
-          tc.isTestClass ||
-          tc.isHeld ||
-          tc.isConflict ||
-          tc.conflictDesc.isNotEmpty ||
-          (tc.electiveBatchCode.isNotEmpty &&
-              tc.electiveBatchCode != batchCode) ||
-          const {'0', 'false'}.contains('${tc.raw['canSelect']}') ||
-          taken.contains(row, tc)) {
+      if (_blocked(tc, batchCode) != null || taken.contains(row, tc)) {
         continue;
       }
       final seats = availableSeats(tc, volunteerRound: volunteerRound);
@@ -334,10 +488,7 @@ List<CourseSuggestion> suggestCourses({
           gap: gap,
           credit: credit,
           seats: seats,
-          conflictChecked: const {
-            '0',
-            'false',
-          }.contains('${tc.raw['isConflict']}'),
+          conflictChecked: _checked(tc),
         ),
       );
     }
