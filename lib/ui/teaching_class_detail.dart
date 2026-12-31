@@ -13,7 +13,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../app/providers.dart';
 import '../data/models.dart';
+import '../data/selection_detail_service.dart';
 import 'layout.dart';
+import 'selection_details.dart';
 import 'widgets.dart';
 
 final _detailHtmlTagRe = RegExp(r'<[^>]*>');
@@ -43,17 +45,20 @@ String _cleanIntroHtml(String raw) {
 
 Future<void> showTeachingClassDetail(BuildContext context, TeachingClass tc) {
   final dialog = adaptiveSheetIsDialog(context);
+  final scope = ProviderScope.containerOf(context, listen: false)
+      .read(selectionDetailServiceProvider);
   return showAdaptiveSheet<void>(
     context,
     scrollControlled: true,
     maxWidth: 680,
-    builder: (context) => _DetailSheet(tc: tc, inDialog: dialog),
+    builder: (context) => _DetailSheet(tc: tc, scope: scope, inDialog: dialog),
   );
 }
 
 class _DetailSheet extends ConsumerStatefulWidget {
-  const _DetailSheet({required this.tc, this.inDialog = false});
+  const _DetailSheet({required this.tc, required this.scope, this.inDialog = false});
   final TeachingClass tc;
+  final SelectionDetailService? scope;
 
   /// Presented as a dialog (wide windows): render a plain list instead of a
   /// draggable sheet, which only makes sense anchored to the screen bottom.
@@ -75,13 +80,19 @@ class _DetailSheetState extends ConsumerState<_DetailSheet> {
     _tryFetchDetail();
   }
 
+  bool get _matchesBatch =>
+      widget.tc.electiveBatchCode.isEmpty ||
+      widget.tc.electiveBatchCode == widget.scope?.batchCode;
+
   void _tryFetchDetail() {
-    final batchCode = ref.read(sessionProvider).activeBatch?.code;
-    if (batchCode == null || batchCode.isEmpty) return;
+    final batchCode = widget.scope?.batchCode;
+    if (batchCode == null || !_matchesBatch) return;
 
     _loading = true;
     Future(() async {
-      if (!mounted) return;
+      if (!mounted || ref.read(selectionDetailServiceProvider) != widget.scope) {
+        return;
+      }
       try {
         final course = ref.read(courseServiceProvider);
         await Future.wait([
@@ -143,6 +154,10 @@ class _DetailSheetState extends ConsumerState<_DetailSheet> {
 
   @override
   Widget build(BuildContext context) {
+    if (ref.watch(selectionDetailServiceProvider) != widget.scope ||
+        (widget.scope != null && !_matchesBatch)) {
+      return const SelectionScopeChanged();
+    }
     if (widget.inDialog) {
       return ListView(
         shrinkWrap: true,
@@ -225,6 +240,7 @@ class _DetailSheetState extends ConsumerState<_DetailSheet> {
 
       _row(Icons.person_outline, '教师', _tc.teacherName),
       _teacherExtra(),
+      _lookups(context),
 
       _row(
           Icons.schedule,
@@ -279,6 +295,52 @@ class _DetailSheetState extends ConsumerState<_DetailSheet> {
         _row(Icons.lock_outline, '选课限制', _tc.limits.join('；')),
       _row(Icons.tag, '教学班号', _tc.teachingClassId),
     ];
+  }
+
+  Widget _lookups(BuildContext context) {
+    if (widget.scope == null) {
+      return const Text('登录选课系统并选择轮次后，可查看方案和成绩。');
+    }
+    final number = _tc.courseNumber;
+    var teachers = CourseTeacher.fromClass(_tc);
+    // A fresh queryjxb row can replace a catalogue tuple with a plain name.
+    if (teachers.isEmpty && !identical(_tc, widget.tc)) {
+      teachers = CourseTeacher.fromClass(widget.tc);
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        children: [
+          if (!_loading && teachers.isEmpty && _tc.teacherName.isNotEmpty)
+            const Tooltip(
+              message: '选课系统未提供可查询的教师编号',
+              child: TextButton(
+                onPressed: null,
+                child: Text('暂无教师详情'),
+              ),
+            ),
+          for (final teacher in teachers)
+            TextButton.icon(
+              icon: const Icon(Icons.person_search_outlined),
+              label: Text(teachers.length == 1 ? '教师详情' : teacher.label),
+              onPressed: () => showCourseTeacher(context, teacher),
+            ),
+          if (number.isNotEmpty)
+            TextButton.icon(
+              icon: const Icon(Icons.account_tree_outlined),
+              label: const Text('课程所属方案'),
+              onPressed: () => showCoursePlans(context, number),
+            ),
+          TextButton.icon(
+            icon: const Icon(Icons.grading_outlined),
+            label: const Text('成绩详情'),
+            onPressed: () => showSelectionScores(context, courseNumber: number),
+          ),
+        ],
+      ),
+    );
   }
 
   /// Optional second row under the teacher name with title / department from the

@@ -11,6 +11,7 @@ import '../data/models.dart';
 import '../data/monitor_engine.dart';
 import 'batch_pick_dialog.dart';
 import 'layout.dart';
+import 'selection_details.dart';
 import 'widgets.dart';
 import 'widgets/glass.dart';
 
@@ -73,6 +74,15 @@ class HomePage extends ConsumerWidget {
             const _SectionLabel('学分'),
             const SizedBox(height: 8),
             const _CreditCard(),
+            if (session.activeBatch != null)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: () => showSelectionScores(context),
+                  icon: const Icon(Icons.assessment_outlined),
+                  label: const Text('选课系统成绩详情'),
+                ),
+              ),
           ],
         );
         const side = Column(
