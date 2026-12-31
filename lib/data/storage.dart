@@ -8,9 +8,11 @@ library;
 
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/constants.dart';
+import 'mac_credential_vault.dart';
 
 /// A saved login. The password is stored securely and referenced by [id];
 /// it is never serialised into SharedPreferences.
@@ -71,6 +73,10 @@ class Storage {
   Storage(this._prefs);
 
   final SharedPreferences _prefs;
+  late final MacCredentialVault? _vault =
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS
+          ? MacCredentialVault(_prefs, _secure)
+          : null;
   static const _secure = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
     // macOS: use the legacy file-based keychain instead of the data-protection
@@ -137,7 +143,7 @@ class Storage {
 
   Future<void> _secureWrite(String key, String value) async {
     try {
-      await _secure.write(key: key, value: value);
+      await (_vault?.write(key, value) ?? _secure.write(key: key, value: value));
     } catch (_) {
       secureStorageAvailable = false;
     }
@@ -145,7 +151,7 @@ class Storage {
 
   Future<String?> _secureRead(String key) async {
     try {
-      return await _secure.read(key: key);
+      return await (_vault?.read(key) ?? _secure.read(key: key));
     } catch (_) {
       secureStorageAvailable = false;
       return null;
@@ -154,7 +160,7 @@ class Storage {
 
   Future<void> _secureDelete(String key) async {
     try {
-      await _secure.delete(key: key);
+      await (_vault?.write(key, null) ?? _secure.delete(key: key));
     } catch (_) {
       secureStorageAvailable = false;
     }
