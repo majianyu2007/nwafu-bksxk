@@ -5,6 +5,7 @@ import '../app/degree_providers.dart';
 import '../app/edu_providers.dart';
 import '../app/providers.dart';
 import '../core/constants.dart';
+import '../data/academic_calendar.dart';
 import '../data/course_advisor.dart';
 import '../data/degree_audit.dart';
 import '../data/models.dart';
@@ -12,6 +13,7 @@ import 'courses_controller.dart';
 import 'home_page.dart' show creditInfoProvider;
 import 'layout.dart';
 import 'selected_page.dart' show selectedCoursesProvider;
+import 'semester_advisor.dart';
 
 final _trailingZeroes = RegExp(r'\.?0+$');
 String creditText(double value) =>
@@ -23,6 +25,8 @@ typedef _Scope = ({
   String account,
   String student,
   String batch,
+  String term,
+  String campus,
   bool volunteer,
 });
 
@@ -39,6 +43,8 @@ final _scopeProvider = Provider.autoDispose<_Scope?>((ref) {
     account: id,
     student: student,
     batch: batch.code,
+    term: AcademicTerm.fromBatch(batch).id,
+    campus: ref.watch(sessionProvider.select((s) => s.student?.campus ?? '')),
     volunteer: batch.isVolunteerRound,
   );
 });
@@ -74,7 +80,7 @@ class CourseAdvisorButton extends ConsumerWidget {
 
   final CourseKind kind;
   final CandidateBuilder classBuilder;
-  final ValueChanged<CourseKind> onKind;
+  final void Function(CourseKind, {String? courseCode}) onKind;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -97,7 +103,13 @@ class CourseAdvisorButton extends ConsumerWidget {
         : planGaps(plan).length;
     Future<void> open() async {
       FocusScope.of(context).unfocus();
-      final next = await showAdaptiveSheet<CourseKind>(
+      if (ref.read(_matchedProvider)) {
+        if (audit == null) ref.read(degreeProvider.notifier).sync();
+        if (ref.read(gradesProvider).book == null) {
+          ref.read(gradesProvider.notifier).sync();
+        }
+      }
+      final next = await showAdaptiveSheet<({CourseKind kind, String? code})>(
         context,
         maxWidth: 800,
         scrollControlled: true,
@@ -106,22 +118,16 @@ class CourseAdvisorButton extends ConsumerWidget {
       );
       if (next != null &&
           context.mounted &&
-          ref.read(_scopeProvider) == scope) {
-        onKind(next);
+          ref.read(_scopeProvider) == scope &&
+          ref.read(coursesOfProvider(scope.account)).kind == kind &&
+          (next.code == null || ref.read(_matchedProvider))) {
+        onKind(next.kind, courseCode: next.code);
       }
     }
 
-    final label = count > 0 ? '学分推荐 · $count 项缺口' : '学分推荐';
+    final label = count > 0 ? '选课推荐 · $count 项缺口' : '选课推荐';
     if (compact) {
-      return IconButton(
-        tooltip: label,
-        onPressed: open,
-        icon: Badge.count(
-          count: count,
-          isLabelVisible: count > 0,
-          child: const Icon(Icons.school_outlined),
-        ),
-      );
+      return TextButton(onPressed: open, child: const Text('推荐'));
     }
     return TextButton.icon(
       onPressed: open,
@@ -153,6 +159,79 @@ class _AdvisorSheet extends ConsumerWidget {
         ),
       );
     }
+    final matched = ref.watch(_matchedProvider);
+    final plan = matched
+        ? planFor(ref.watch(degreeProvider).audit?.plans ?? const [], kind)
+        : null;
+    final credit = _CreditAdvice(
+      scope: scope,
+      kind: kind,
+      classBuilder: classBuilder,
+    );
+    return SafeArea(
+      child: DefaultTabController(
+        length: plan == null ? 1 : 2,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: plan == null
+                      ? Padding(
+                          padding: const EdgeInsets.only(left: 20),
+                          child: Text(
+                            '学分缺口与推荐',
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                        )
+                      : const TabBar(
+                          tabs: [
+                            Tab(text: '学期推荐'),
+                            Tab(text: '学分缺口'),
+                          ],
+                        ),
+                ),
+                const CloseButton(),
+              ],
+            ),
+            Flexible(
+              child: plan == null
+                  ? credit
+                  : TabBarView(
+                      children: [
+                        SemesterAdvisor(
+                          key: ValueKey((scope, plan.id)),
+                          plan: plan,
+                          kind: kind,
+                          onOpen: (category, code) => Navigator.pop(context, (
+                            kind: category,
+                            code: code,
+                          )),
+                        ),
+                        credit,
+                      ],
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CreditAdvice extends ConsumerWidget {
+  const _CreditAdvice({
+    required this.scope,
+    required this.kind,
+    required this.classBuilder,
+  });
+  final _Scope scope;
+  final CourseKind kind;
+  final CandidateBuilder classBuilder;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
     final courses = ref.watch(coursesOfProvider(scope.account));
     final matched = ref.watch(_matchedProvider);
     final degree = matched ? ref.watch(degreeProvider) : null;
@@ -286,47 +365,27 @@ class _AdvisorSheet extends ConsumerWidget {
             children: [
               for (final k in alternateKinds)
                 TextButton(
-                  onPressed: () => Navigator.pop(context, k),
+                  onPressed: () =>
+                      Navigator.pop(context, (kind: k, code: null)),
                   child: Text('查看${k.label}'),
                 ),
             ],
           ),
       ],
     );
-    return SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 8, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text('学分缺口与推荐', style: theme.textTheme.titleLarge),
-                ),
-                const CloseButton(),
-              ],
-            ),
-          ),
-          const Divider(height: 1),
-          Flexible(
-            child: ListView.builder(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
-              itemCount: suggestions.length + 1,
-              itemBuilder: (context, index) {
-                if (index == 0) return header;
-                final suggestion = suggestions[index - 1];
-                return _SuggestionTile(
-                  key: ValueKey(suggestion.teachingClass.teachingClassId),
-                  suggestion: suggestion,
-                  volunteer: scope.volunteer,
-                  classBuilder: classBuilder,
-                );
-              },
-            ),
-          ),
-        ],
-      ),
+    return ListView.builder(
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+      itemCount: suggestions.length + 1,
+      itemBuilder: (context, index) {
+        if (index == 0) return header;
+        final suggestion = suggestions[index - 1];
+        return _SuggestionTile(
+          key: ValueKey(suggestion.teachingClass.teachingClassId),
+          suggestion: suggestion,
+          volunteer: scope.volunteer,
+          classBuilder: classBuilder,
+        );
+      },
     );
   }
 }

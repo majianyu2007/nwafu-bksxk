@@ -382,11 +382,11 @@ class CoursesController extends StateNotifier<CoursesState> {
     super.dispose();
   }
 
-  void setKind(CourseKind kind) {
-    if (kind == state.kind) return;
+  void setKind(CourseKind kind, {String? courseCode}) {
+    if (kind == state.kind && courseCode == null) return;
     // Filters are category-specific (the catalogue has no capacity or
     // conflict data, and a 网课 switch carried over would hide every row).
-    state = CoursesState(kind: kind, query: state.query);
+    state = CoursesState(kind: kind, query: courseCode ?? state.query);
     unawaited(load());
   }
 

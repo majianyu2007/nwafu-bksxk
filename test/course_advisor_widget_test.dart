@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nwafu_bksxk/app/degree_providers.dart';
 import 'package:nwafu_bksxk/app/edu_providers.dart';
 import 'package:nwafu_bksxk/app/monitor_providers.dart';
 import 'package:nwafu_bksxk/app/providers.dart';
@@ -10,11 +11,13 @@ import 'package:nwafu_bksxk/data/degree_audit.dart';
 import 'package:nwafu_bksxk/data/edu_models.dart';
 import 'package:nwafu_bksxk/data/info_service.dart';
 import 'package:nwafu_bksxk/data/models.dart';
+import 'package:nwafu_bksxk/data/plan_courses.dart';
 import 'package:nwafu_bksxk/ui/course_advisor_sheet.dart';
 import 'package:nwafu_bksxk/ui/courses_controller.dart';
 import 'package:nwafu_bksxk/ui/courses_page.dart';
 import 'package:nwafu_bksxk/ui/home_page.dart';
 import 'package:nwafu_bksxk/ui/selected_page.dart';
+import 'package:nwafu_bksxk/ui/semester_advisor.dart';
 import 'package:nwafu_bksxk/ui/teaching_class_tile.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -24,6 +27,34 @@ class _Info implements InfoService {
   @override
   Future<Map<String, List<DictEntry>>> fetchDictionary() async => const {};
 
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Offers implements CourseService {
+  @override
+  Future<List<CourseRow>> fetchCourses({
+    required CourseKind kind,
+    required String studentCode,
+    required String campus,
+    required String batchCode,
+    String queryContent = '',
+    int firstPageSize = 1000,
+    int maxPages = 50,
+  }) async => CourseService.rowsFromJson([
+    if (kind == CourseKind.fankc &&
+        (queryContent.isEmpty || queryContent == 'CS4'))
+      {
+        'teachingClassID': 'lab4',
+        'courseName': '编译原理',
+        'courseNumber': 'CS4',
+        'credit': '3',
+        'teacherName': '王老师',
+        'isConflict': '0',
+        'classCapacity': '45',
+        'numberOfSelected': '32',
+      },
+  ]);
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -51,6 +82,18 @@ class _Courses extends CoursesController {
   }
 
   @override
+  Future<void> load() async {
+    final rows = await _Offers().fetchCourses(
+      kind: state.kind,
+      queryContent: state.query,
+      studentCode: accountId,
+      campus: '1',
+      batchCode: 'B',
+    );
+    state = state.copyWith(rows: rows, loadedOnce: true);
+  }
+
+  @override
   String watchIdFor(TeachingClass tc) => tc.teachingClassId;
 }
 
@@ -59,6 +102,7 @@ Future<ProviderContainer> _open(
   Size size, {
   String student = '001',
   bool openAdvisor = true,
+  String round = '2026-2027-2',
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
@@ -71,7 +115,14 @@ Future<ProviderContainer> _open(
     '001',
     DegreeAudit(
       plans: const [
-        DegreePlan(id: 'P', kind: '主修', name: '甲的培养方案', goal: 150, earned: 40),
+        DegreePlan(
+          id: 'P',
+          kind: '主修',
+          name: '甲的培养方案',
+          goal: 150,
+          earned: 40,
+          cohort: '2025',
+        ),
       ],
       syncedAt: DateTime(2026, 9, 1),
     ).encode(),
@@ -96,6 +147,30 @@ Future<ProviderContainer> _open(
   final container = ProviderContainer(
     overrides: [
       storageProvider.overrideWithValue(storage),
+      advisingTermProvider.overrideWith((ref) async => '2026-2027-1'),
+      courseServiceProvider.overrideWithValue(_Offers()),
+      planCoursesProvider.overrideWith(
+        (ref, id) => Stream.value((
+          data: PlanCourses([
+            for (final (code, title, terms, nature) in [
+              ('A', '已经通过的课程', '4', '必修'),
+              ('B', '艺术课B', '3,4', '选修'),
+              ('CS4', '编译原理', '4', '必修'),
+              ('CS5', '计算机网络', '5', '必修'),
+              ('CS6', '专业实习', '4', '必修'),
+            ])
+              PlanCourse.fromRow({
+                'KCH': code,
+                'KCM': title,
+                'XDXQ': terms,
+                'KCXZDM_DISPLAY': nature,
+                'XF': code == 'B' ? 1 : 3,
+              }),
+          ], DateTime(2026, 12, 1)),
+          loading: false,
+          error: null,
+        )),
+      ),
       activeAccountIdProvider.overrideWith((ref) => student),
       sessionProvider.overrideWith(
         (ref) => SessionState(
@@ -105,7 +180,11 @@ Future<ProviderContainer> _open(
             name: '学生',
             campus: '1',
           ),
-          activeBatch: ElectiveBatch.fromJson({'code': 'B', 'canSelect': '1'}),
+          activeBatch: ElectiveBatch.fromJson({
+            'code': 'B',
+            'canSelect': '1',
+            'schoolTerm': round,
+          }),
         ),
       ),
       coursesOfProvider.overrideWith((ref, id) => _Courses(ref, id)),
@@ -154,10 +233,58 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+  testWidgets(
+    'next semester opens the matching class in its own selection tab',
+    (tester) async {
+      final container = await _open(tester, const Size(375, 812));
+      expect(find.text('第 4 学期 · 下学期 · 当前轮次'), findsOneWidget);
+      expect(find.text('已经通过的课程'), findsNothing);
+      expect(find.text('计算机网络'), findsNothing);
+      expect(find.textContaining('余 13'), findsOneWidget);
+      expect(find.textContaining('本轮未匹配到教学班'), findsOneWidget);
+      await tester.tap(find.text('编译原理'));
+      await tester.pumpAndSettle();
+      expect(container.read(coursesStateProvider).kind, CourseKind.fankc);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'CS4',
+      );
+      final tile = tester.widget<TeachingClassTile>(
+        find.byType(TeachingClassTile),
+      );
+      expect(tile.teachingClass.teachingClassId, 'lab4');
+    },
+  );
+
+  testWidgets(
+    'other round previews only and changing targets does not reuse its classes',
+    (tester) async {
+      final container = await _open(
+        tester,
+        const Size(320, 568),
+        round: '2026-2027-1',
+      );
+      expect(find.textContaining('当前轮次是第 3 学期'), findsOneWidget);
+      expect(find.textContaining('余 13'), findsNothing);
+      await tester.tap(find.text('第 4 学期 · 下学期'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('第 3 学期 · 当前轮次').last);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('1 个候选班'), findsOneWidget);
+      expect(find.text('编译原理'), findsNothing);
+      container.read(activeAccountIdProvider.notifier).state = '002';
+      await tester.pumpAndSettle();
+      expect(find.textContaining('账号、轮次或课程类别已切换'), findsOneWidget);
+      expect(find.byType(SemesterAdvisor), findsNothing);
+    },
+  );
+
   testWidgets('phone: open the recommended class, not a passed course', (
     tester,
   ) async {
     await _open(tester, const Size(375, 812));
+    await tester.tap(find.text('学分缺口'));
+    await tester.pumpAndSettle();
     expect(find.text('甲的培养方案'), findsOneWidget);
     expect(find.textContaining('总量还差 110'), findsOneWidget);
     expect(find.text('艺术课A  1 学分'), findsNothing);

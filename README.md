@@ -50,7 +50,7 @@ off-campus access (`vpn.nwafu.edu.cn`).
 
 Web users: update the [companion script](https://mjy.js.org/nwafu-bksxk/bksxk-web-bridge.user.js) to **1.5.3 or later** and refresh. Older scripts lose part of the login session and can show HTTP 401 even on campus.
 
-- **学分推荐** — see unmet requirements and matching classes in the current filtered results. Enrolled credits are not treated as earned. Open a suggestion to check the class and decide whether to enroll.
+- **选课 → 推荐** — 学期推荐 uses the school's current term and your plan cohort to show next semester's courses, with required courses first. It matches exact course numbers across the relevant categories when the active round covers that semester. Open a match to review live classes before enrolling. 学分缺口 keeps the current search and filters and shows credit-based alternatives. Selected credits are not earned credits.
 - **教材清单** — in 已选课程, search by title, author, ISBN or course. Copy the visible bibliography or export a CSV without personal identifiers. This does not order textbooks.
 - **已选课程** — review textbooks and reorder eligible pre-selection preferences after confirmation. The school decides which actions are open in each round.
 

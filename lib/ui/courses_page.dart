@@ -116,11 +116,11 @@ class _CoursesPageState extends ConsumerState<CoursesPage> {
               kind: state.kind,
               kinds: kinds,
               labelOf: sysParams.tabName,
-              onKind: (kind) {
+              onKind: (kind, {courseCode}) {
                 _searchDebounce?.cancel();
-                _searchCtrl.text = state.query;
-                _selectedKey = null;
-                ctrl.setKind(kind);
+                _searchCtrl.text = courseCode ?? state.query;
+                _selectedKey = courseCode;
+                ctrl.setKind(kind, courseCode: courseCode);
               },
               searchCtrl: _searchCtrl,
               onSearch: (q) {
@@ -287,6 +287,8 @@ class _CoursesPageState extends ConsumerState<CoursesPage> {
           key: ValueKey(_keyOf(rows[i])),
           row: rows[i],
           kind: state.kind,
+          initiallyExpanded: _selectedKey == rows[i].courseNumber &&
+              state.query == rows[i].courseNumber,
         ),
       ),
     );
@@ -360,7 +362,7 @@ class _Header extends StatelessWidget {
   final CourseKind kind;
   final List<CourseKind> kinds;
   final String Function(CourseKind) labelOf;
-  final ValueChanged<CourseKind> onKind;
+  final void Function(CourseKind, {String? courseCode}) onKind;
   final TextEditingController searchCtrl;
   final ValueChanged<String> onSearch;
   final ValueChanged<String> onLocalQueryChanged;
@@ -984,7 +986,9 @@ class _CourseDetailPaneState extends ConsumerState<_CourseDetailPane>
 }
 
 class _CourseCard extends ConsumerStatefulWidget {
-  const _CourseCard({super.key, required this.row, required this.kind});
+  const _CourseCard({super.key, required this.row, required this.kind,
+      required this.initiallyExpanded});
+  final bool initiallyExpanded;
   final CourseRow row;
   final CourseKind kind;
 
@@ -994,7 +998,7 @@ class _CourseCard extends ConsumerStatefulWidget {
 
 class _CourseCardState extends ConsumerState<_CourseCard>
     with _CourseActions<_CourseCard> {
-  bool _expanded = false;
+  late bool _expanded = widget.initiallyExpanded;
 
   @override
   Widget build(BuildContext context) {

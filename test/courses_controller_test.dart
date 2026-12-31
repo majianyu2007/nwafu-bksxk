@@ -170,6 +170,21 @@ void main() {
     controller = container.read(coursesOfProvider(id).notifier);
   });
 
+  test('an advisor jump replaces query and filters even within one tab', () async {
+    controller.setQuery('old');
+    controller.setFilters(const CourseFilters(onlyOnline: true));
+    controller.setKind(CourseKind.fankc, courseCode: 'C1');
+    service.requests['C1']!.complete([_row('C1')]);
+    await pumpEventQueue();
+    expect(current().visibleRows.single.courseNumber, 'C1');
+    expect(current().filters.isActive, isFalse);
+    controller.setKind(CourseKind.tykc, courseCode: 'C2');
+    service.requests['C2']!.complete([_row('C2')]);
+    await pumpEventQueue();
+    expect(current().kind, CourseKind.tykc);
+    expect(current().query, 'C2');
+  });
+
   test('a stale course response cannot overwrite the newest query', () async {
     controller.setQuery('first');
     final first = controller.load();
