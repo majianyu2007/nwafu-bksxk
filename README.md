@@ -41,7 +41,7 @@ off-campus access (`vpn.nwafu.edu.cn`).
 - **Calendar** — sync to a dedicated 「西农课表」 system calendar (Android/iOS) or
   export `.ics` (all platforms), with configurable alarms.
 - **Study spaces** — 空教室 checks five blocks or any contiguous range of periods 1–11. Failed blocks remain unknown; retry them without dropping results for the rest of the day.
-- **Degree requirements** — 学业进度 → 查看个人方案 shows the school's course groups and required credits offline. Search by group or filter by course type, availability and remaining requirements.
+- **Degree requirements** — 学业进度 → 查看个人方案 shows course groups and required credits. 学期课程 lists the school's suggested semesters, course codes, credits and compulsory/elective status, with offline access after sync. A course with multiple suggested semesters is not a separate requirement in each semester. The web version needs [bridge 1.5.4 or later](https://mjy.js.org/nwafu-bksxk/bksxk-web-bridge.user.js) for this list.
 - **More** — grade CSV export, GPA
   trend, hide-scores toggle, Android home-screen widget for the current/next class,
   liquid-glass interface (can be turned off).

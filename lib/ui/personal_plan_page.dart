@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../app/degree_providers.dart';
 import '../data/degree_audit.dart';
 import 'layout.dart';
+import 'semester_courses.dart';
 import 'widgets.dart';
 
 /// The school sets credit targets at multiple levels. Keep the parent path
@@ -16,15 +17,33 @@ class PersonalPlanPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final audit = ref.watch(degreeProvider.select((state) => state.audit));
     final plan = audit?.plans.where((p) => p.id == planId).firstOrNull;
-    return Scaffold(
-      appBar: AppBar(title: const Text('个人培养方案')),
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: kReadableMaxWidth),
-            child: plan == null
-                ? const Text('当前账号无此方案，请返回学业进度重新选择。')
-                : _Requirements(plan: plan, key: ObjectKey(plan)),
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('个人培养方案'),
+          bottom: plan == null
+              ? null
+              : const TabBar(
+                  tabs: [
+                    Tab(text: '课组要求'),
+                    Tab(text: '学期课程'),
+                  ],
+                ),
+        ),
+        body: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: kReadableMaxWidth),
+              child: plan == null
+                  ? const Text('当前账号无此方案，请返回学业进度重新选择。')
+                  : TabBarView(
+                      children: [
+                        _Requirements(plan: plan, key: ObjectKey(plan)),
+                        SemesterCourses(plan: plan),
+                      ],
+                    ),
+            ),
           ),
         ),
       ),
