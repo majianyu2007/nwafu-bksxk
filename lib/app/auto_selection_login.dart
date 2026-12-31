@@ -227,9 +227,11 @@ class AutoSelectionLogin extends StateNotifier<AutoSelectionLoginState> {
             continue;
           }
         }
+        final status = dio?.response?.statusCode;
         diagnostic =
             '${failed.name}/${e.kind.name}'
-            '${dio == null ? '' : '/${dio.type.name}'}';
+            '${dio == null ? '' : '/${dio.type.name}'}'
+            '${status == null ? '' : '/$status'}';
         if (connection && publicReachable == true) {
           final reason = e.kind == AppErrorKind.timeout ? '连接超时' : '连接中断';
           failure = '${failed.label}时$reason。公开接口可达，请稍后重试。';

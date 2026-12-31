@@ -21,6 +21,7 @@ const sandbox = {
   Uint8Array,
   ArrayBuffer,
   TextDecoder,
+  TextEncoder,
   Blob,
   FormData: class {},
   URLSearchParams,
@@ -61,9 +62,9 @@ sandbox.unsafeWindow = sandbox.window;
 vm.runInNewContext(source, sandbox);
 
 assert.equal(sandbox.window.__bksxkBridgeReady, true);
-assert.equal(sandbox.window.__bksxkBridgeVersion, '1.5.1');
+assert.equal(sandbox.window.__bksxkBridgeVersion, '1.5.2');
 assert.equal(sandbox.window.__bksxkCasLoginBridgeReady, true);
-assert.equal(attrs['data-bksxk-bridge-version'], '1.5.1');
+assert.equal(attrs['data-bksxk-bridge-version'], '1.5.2');
 assert.equal(attrs['data-bksxk-cas-login-bridge-ready'], 'true');
 assert.equal(sandbox.window.XMLHttpRequest.DONE, 4);
 assert.equal(new sandbox.window.XMLHttpRequest().DONE, 4);
@@ -400,4 +401,30 @@ mockResponse = () => ({
   assert.equal(vcodeHeaders.Cookie, 'route=healthy123');
 }
 
-console.log('All 14 web bridge tests passed.');
+// 15. Dio always requests ArrayBuffer. A userscript manager can return text
+// for a 401, even though the previous login response was binary.
+{
+  const url = 'https://bksxk.nwafu.edu.cn/xsxkapp/sys/xsxkapp/student/STUDENT.do';
+  const denied = '未授权'.padEnd(2294, '!');
+  const bytes = new Uint8Array([0, 255, 127]).buffer;
+  for (const [status, response] of [[401, denied], [200, bytes], [204, null]]) {
+    mockResponse = () => ({status, response, finalUrl: url});
+    const xhr = new sandbox.window.XMLHttpRequest();
+    xhr.open('GET', url);
+    xhr.responseType = 'arraybuffer';
+    xhr.setRequestHeader('token', 'test-token');
+    await new Promise((resolve, reject) => {
+      xhr.onload = resolve;
+      xhr.onerror = () => reject(new Error('HTTP responses should fire load'));
+      xhr.send();
+    });
+    assert.equal(calls.at(-1).headers.token, 'test-token');
+    assert.equal(xhr.status, status);
+    assert.ok(xhr.response instanceof ArrayBuffer);
+    if (status === 401) assert.equal(new TextDecoder().decode(xhr.response), denied);
+    if (status === 200) assert.equal(xhr.response, bytes);
+    if (status === 204) assert.equal(xhr.response.byteLength, 0);
+  }
+}
+
+console.log('All 15 web bridge tests passed.');

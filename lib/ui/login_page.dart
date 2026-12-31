@@ -149,7 +149,8 @@ class _LoginPageState extends ConsumerState<LoginPage> {
     setState(() {
       _loadingCaptcha = true;
       _challenge = null;
-      _error = null;
+      // A manual challenge after rejection must leave the reason visible.
+      if (autoRecognize) _error = null;
       _captchaCtrl.clear();
       _ocrStatus = autoRecognize && _autoRecognize
           ? OcrStatus.warming

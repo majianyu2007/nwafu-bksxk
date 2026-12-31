@@ -194,8 +194,14 @@ class AuthService {
 
   /// Same as [loadContext], also exposing the public `batch.do` rows so login
   /// and refresh flows can detect stale historical snapshots.
-  Future<ContextLoadResult> loadContextDetailed(String studentCode) async {
-    final infoRes = await _client.getJson(Api.studentInfo(studentCode));
+  Future<ContextLoadResult> loadContextDetailed(
+    String studentCode, {
+    bool allowRelogin = true,
+  }) async {
+    final infoRes = await _client.getJson(
+      Api.studentInfo(studentCode),
+      allowRelogin: allowRelogin,
+    );
     if (!infoRes.ok) {
       throw AppError.fromBusiness(
           infoRes.code, infoRes.msg.isEmpty ? '获取学生选课信息失败' : infoRes.msg);
@@ -214,7 +220,7 @@ class AuthService {
           message: '学生接口未返回有效的选课轮次列表', hint: '不能用公共轮次代替学生轮次，请稍后重试。');
     }
     final info = StudentInfo.fromJson(infoMap);
-    final batchRes = await _client.getJson(Api.batch);
+    final batchRes = await _client.getJson(Api.batch, allowRelogin: allowRelogin);
     final publicRows = batchRes.dataList
         .whereType<Map>()
         .map((e) => e.cast<String, dynamic>())
@@ -503,10 +509,13 @@ class SessionManager {
       verifyCode: verifyCode,
       vtoken: vtoken,
     );
-    // Silent re-login replays exactly these.
+    // A rejection of a brand-new session is not an idle expiry. Do not
+    // silently resubmit credentials before the first profile has loaded.
+    var loaded = await _auth.loadContextDetailed(
+      res.studentCode,
+      allowRelogin: false,
+    );
     rememberCredentials(loginName, password);
-
-    var loaded = await _auth.loadContextDetailed(res.studentCode);
     var nodeTs = await _client.fetchCurrentNodeInitTimestamp();
     var stale = looksLikeStaleRoundSnapshot(
       studentBatches: loaded.batches,

@@ -13,7 +13,7 @@ import 'web_env_stub.dart' if (dart.library.js_interop) 'web_env_web.dart'
 
 /// Recommended companion bridge version for full web capability (in-app CAS
 /// login, MFA, auto-relogin, fresh-node bksxk routing, portal, and library).
-const String kRecommendedWebBridgeVersion = '1.5.1';
+const String kRecommendedWebBridgeVersion = '1.5.2';
 
 /// True only when running as a web app in a browser.
 bool get isWebRuntime => impl.isWebRuntime;

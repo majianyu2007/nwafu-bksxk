@@ -66,7 +66,7 @@ class _ReloginDialogState extends ConsumerState<ReloginDialog> {
     setState(() {
       _loadingCaptcha = true;
       _challenge = null;
-      _error = null;
+      if (autoRecognize) _error = null;
       _captchaCtrl.clear();
       _ocr = OcrStatus.idle;
     });

@@ -163,6 +163,25 @@ void main() {
     },
   );
 
+  testWidgets('manual login keeps rejection visible after captcha refresh',
+      (tester) async {
+    final (_, container, auth) = await setup(
+      ['2'],
+      solver: OcrCaptchaSolver((_) async => null),
+    );
+    await tester.pumpWidget(page(container));
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'student');
+    await tester.enterText(fields.at(1), 'password');
+    await tester.enterText(fields.at(2), 'abcd');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(auth.requests, 2);
+    expect(find.text('模拟登录失败'), findsOneWidget);
+    expect(tester.widget<TextField>(fields.at(2)).controller!.text, isEmpty);
+  });
+
   testWidgets(
     'switching to an account without a saved password clears the old password',
     (tester) async {
@@ -218,6 +237,7 @@ void main() {
             as _Session;
     expect(session.attempts, 4);
     expect(auth.requests, 5);
+    expect(find.text('模拟登录失败'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

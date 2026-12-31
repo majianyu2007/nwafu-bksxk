@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         西农教务助手 · 网页版桥接 (NWAFU Web Bridge)
 // @namespace    cn.edu.nwafu.bksxk.webbridge
-// @version      1.5.1
+// @version      1.5.2
 // @description  让西农教务助手网页版访问学校接口：选课、站内统一身份认证登录与自动重登，以及课表、成绩、考试、空教室、学业进度、消息与图书馆。仅在校园网内或可访问学校服务的网络下有效。
 // @author       nwafu-bksxk
 // @match        https://mjy.js.org/nwafu-bksxk/*
@@ -38,7 +38,7 @@
 (function () {
   'use strict';
 
-  var BRIDGE_VERSION = '1.5.1';
+  var BRIDGE_VERSION = '1.5.2';
   var API_HOST = 'bksxk.nwafu.edu.cn';
   var EDU_HOST = 'ehall.nwafu.edu.cn';
   var PORTAL_HOST = 'newehall.nwafu.edu.cn';
@@ -528,7 +528,13 @@
             }
           }
           if (self.responseType === 'arraybuffer') {
-            self.response = resp.response;
+            // Tampermonkey can deliver an HTTP 401 as text even when asked
+            // for bytes. Dio casts response before looking at the status.
+            var body = resp.response;
+            if (body == null) body = resp.responseText || '';
+            self.response = typeof body === 'string'
+              ? new TextEncoder().encode(body).buffer
+              : body;
           } else {
             self.response = resp.responseText;
             self.responseText = resp.responseText;

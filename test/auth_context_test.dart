@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nwafu_bksxk/core/constants.dart';
 import 'package:nwafu_bksxk/core/errors.dart';
@@ -5,6 +6,8 @@ import 'package:nwafu_bksxk/data/api_client.dart';
 import 'package:nwafu_bksxk/data/auth_service.dart';
 import 'package:nwafu_bksxk/data/captcha.dart';
 import 'package:nwafu_bksxk/data/models.dart';
+
+import 'support/edu_fixtures.dart';
 
 class ContextClient extends ApiClient {
   ContextClient() : super(origin: 'http://localhost');
@@ -77,6 +80,39 @@ void main() {
     final (_, rounds) = await AuthService(client).loadContext('STUDENT');
     expect(rounds, isEmpty);
   });
+  for (final status in [401, 403]) {
+    test('initial profile HTTP $status never replays credentials', () async {
+      final protocol = EduProtocol()
+        ..reply('GET', '/xsxkapp${Api.checkLogin}', {
+          'code': '1',
+          'data': {'token': 'test', 'number': 'STUDENT'},
+        })
+        ..reply('GET', '/xsxkapp${Api.studentInfo('STUDENT')}',
+            'Unauthorized', status: status);
+      final client = ApiClient(
+        origin: Env.defaultOrigin,
+        dio: Dio()..httpClientAdapter = protocol,
+      );
+      final manager = SessionManager(
+        client: client,
+        auth: AuthService(client),
+        solver: OcrCaptchaSolver((_) async => '1234'),
+      );
+      await expectLater(
+        manager.loginInteractive(
+          loginName: 'STUDENT',
+          password: 'pw',
+          verifyCode: '1234',
+          vtoken: 'vt',
+        ),
+        throwsA(isA<AppError>()
+            .having((e) => e.kind, 'kind', AppErrorKind.sessionExpired)
+            .having((e) => e.message, 'message', contains('HTTP $status'))),
+      );
+      expect(protocol.requests, hasLength(2));
+      expect(manager.student, isNull);
+    });
+  }
   test('failed profile cannot be promoted to a logged-in context', () async {
     final client = ContextClient()..profileCode = '2';
     await expectLater(

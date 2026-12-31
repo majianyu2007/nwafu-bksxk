@@ -306,7 +306,15 @@ class ApiClient {
       resp = await send();
     } on DioException catch (e) {
       final status = e.response?.statusCode;
-      if (auth && allowRelogin && (status == 401 || status == 403)) {
+      if (auth && (status == 401 || status == 403)) {
+        if (!allowRelogin) {
+          throw AppError(
+            AppErrorKind.sessionExpired,
+            message: '选课系统拒绝了当前会话（HTTP $status）',
+            hint: '请确认账号未在其他地方登录，稍后再试。',
+            raw: e,
+          );
+        }
         if (usedToken != null && token != null && token != usedToken) {
           return retry();
         }
