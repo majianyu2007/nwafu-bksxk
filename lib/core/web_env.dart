@@ -13,7 +13,7 @@ import 'web_env_stub.dart' if (dart.library.js_interop) 'web_env_web.dart'
 
 /// Recommended companion bridge version for full web capability (in-app CAS
 /// login, MFA, auto-relogin, fresh-node bksxk routing, portal, and library).
-const String kRecommendedWebBridgeVersion = '1.5.3';
+const String kRecommendedWebBridgeVersion = '1.5.4';
 
 /// True only when running as a web app in a browser.
 bool get isWebRuntime => impl.isWebRuntime;
@@ -57,6 +57,10 @@ final _vFullCampus = Version(1, 4, 2);
 final _vFreshRoute = Version(1, 4, 3);
 final _vCasLogin = Version(1, 5, 0);
 final _vSelectionSession = Version(1, 5, 3);
+final _vPlanCourses = Version(1, 5, 4);
+
+bool get isPlanCourseBridgeReady =>
+    !isWebRuntime || (isEduSessionBridgeReady && _bridgeVersionAtLeast(_vPlanCourses));
 
 /// Older bridges discard the selection server's _WEU login cookie.
 bool get needsSelectionBridgeUpdate =>

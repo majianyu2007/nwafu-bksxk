@@ -62,9 +62,9 @@ sandbox.unsafeWindow = sandbox.window;
 vm.runInNewContext(source, sandbox);
 
 assert.equal(sandbox.window.__bksxkBridgeReady, true);
-assert.equal(sandbox.window.__bksxkBridgeVersion, '1.5.3');
+assert.equal(sandbox.window.__bksxkBridgeVersion, '1.5.4');
 assert.equal(sandbox.window.__bksxkCasLoginBridgeReady, true);
-assert.equal(attrs['data-bksxk-bridge-version'], '1.5.3');
+assert.equal(attrs['data-bksxk-bridge-version'], '1.5.4');
 assert.equal(attrs['data-bksxk-cas-login-bridge-ready'], 'true');
 assert.equal(sandbox.window.XMLHttpRequest.DONE, 4);
 assert.equal(new sandbox.window.XMLHttpRequest().DONE, 4);
@@ -468,4 +468,17 @@ mockResponse = () => ({
   assert.equal((await send('POST', url)).ok, false);
 }
 
-console.log('All 17 web bridge tests passed.');
+// 18. Personal curriculum needs two exact reads plus activation, not edits.
+{
+  const base = 'https://ehall.nwafu.edu.cn/jwapp/sys/';
+  for (const path of ['xsfacx/*default/index.do', 'funauthapp/api/getAppConfig/xsfacx-4766859113956613.do']) {
+    assert.equal((await send('GET', base + path)).ok, true);
+  }
+  for (const path of ['xsfacx/modules/pyfacxepg/grpyfacx.do', 'jwpubapp/modules/pyfa/kzkccx.do']) {
+    assert.equal((await send('POST', base + path, 'PYFADM=P')).ok, true);
+    assert.equal((await send('GET', base + path)).ok, false);
+    assert.equal((await send('POST', base + path + '?foo=bar')).ok, false);
+  }
+  assert.equal((await send('POST', base + 'jwpubapp/modules/pyfa/save.do')).ok, false);
+}
+console.log('All 18 web bridge tests passed.');
