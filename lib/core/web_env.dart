@@ -62,9 +62,6 @@ final _vSelectionSession = Version(1, 5, 3);
 bool get needsSelectionBridgeUpdate =>
     isWebRuntime && isWebBridgeReady && !_bridgeVersionAtLeast(_vSelectionSession);
 
-bool get isPortalSearchBridgeReady =>
-    !isWebRuntime || (isEduSessionBridgeReady && _bridgeVersionAtLeast(_vSelectionSession));
-
 /// True on native, or on web when the bridge script is >= 1.4.2 (supporting
 /// newehall portal and full booking-lib floorplan images & seminar endpoints).
 bool get isFullCampusBridgeReady {

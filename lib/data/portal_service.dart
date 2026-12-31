@@ -1,5 +1,5 @@
 /// The school portals behind the unified identity: 一网通办
-/// (newehall.nwafu.edu.cn) for apps, unread messages and to-dos, and the ehall
+/// (newehall.nwafu.edu.cn) for unread messages and to-dos, and the ehall
 /// portal's 新闻通知 card for notices.
 ///
 /// Both are CAS services like the EMAP apps. Visiting `<host>/login` goes
@@ -19,8 +19,7 @@
 /// to-do list (`getTaskRestful.do`, `datas.queryTodoTask.taskData[]`) had no
 /// rows on the accounts checked, so their items are read defensively.
 ///
-/// The inbox requires bridge >= 1.4.2 on web. Search has its own allowlist
-/// gate ([isPortalSearchBridgeReady]).
+/// Supported natively and on web when the companion bridge is >= 1.4.2.
 library;
 
 import 'dart:convert';
@@ -255,44 +254,6 @@ Uri? safePortalLink(String raw, {Uri? base}) {
   return uri;
 }
 
-final _portalAppId = RegExp(r'^[0-9]+$');
-
-/// The Lite portal's openAppService route. App IDs are decimal strings, not
-/// ehall service WIDs. Never forward a URL or credentials from a result row.
-Uri? portalAppLink(String appId) => _portalAppId.hasMatch(appId)
-    ? _kNewEhallUri.replace(path: '/appShow', queryParameters: {'appId': appId})
-    : null;
-
-class PortalApp {
-  const PortalApp._(this.name, this.description, this.url, this.unavailable);
-
-  final String name;
-  final String description;
-  final Uri? url;
-  final String? unavailable;
-
-  static PortalApp? _fromRow(Map<String, dynamic> row) {
-    final link = portalAppLink(PortalItem._pick(row, const ['appId']));
-    final name = PortalItem._plain(PortalItem._pick(row, const ['appName']));
-    if (link == null || name.isEmpty) return null;
-    final description = PortalItem._plain(
-      PortalItem._pick(row, const ['description']),
-    );
-    final unavailable = switch (row) {
-      {'maintaining': true} => '维护中',
-      {'opening': false} => '暂未开放',
-      {'hasPermission': true} => null,
-      _ => '当前账号暂无权限',
-    };
-    return PortalApp._(
-      name,
-      description == name ? '' : description,
-      unavailable == null ? link : null,
-      unavailable,
-    );
-  }
-}
-
 /// What the 消息 page shows. Each section loads on its own; a failed one
 /// leaves its list empty and its error set.
 class PortalInbox {
@@ -346,7 +307,7 @@ class PortalService {
       throw AppError(
         AppErrorKind.schemaOrRedirect,
         message: '请更新网页版桥接脚本（需 ≥ 1.4.2）',
-        hint: '旧版桥接脚本不支持一网通办接口，更新后刷新页面即可使用。',
+        hint: '旧版桥接脚本不支持一网通办消息接口，更新后刷新页面即可查看。',
       );
     }
   }
@@ -398,15 +359,10 @@ class PortalService {
     PortalHost host,
     Future<Response<String>> Function() send, {
     bool retried = false,
-    bool tryExistingSession = false,
   }) async {
     _requireSessionSupport();
-    // An existing portal cookie can work even when /login fails. Only
-    // endpoints with an explicit hasLogin flag may probe it before CAS.
-    final probe = tryExistingSession && !_ready.contains(host);
-    final generation = _generation;
     try {
-      if (!probe && !_ready.contains(host)) await open(host);
+      if (!_ready.contains(host)) await open(host);
     } on AppError catch (e) {
       if (e.kind != AppErrorKind.sessionExpired ||
           identical(e.raw, _portalReAuthMarker) ||
@@ -423,12 +379,9 @@ class PortalService {
       throw AppError.fromDio(e);
     }
     final body = _decode(res);
-    if (probe && generation != _generation) throw _expiredError;
     if (body == null || _expired(res, body)) {
-      final needsLogin = body != null || _redirectedToLogin(res);
-      if (probe && needsLogin) return _call(host, send);
       _ready.remove(host);
-      if (needsLogin) {
+      if (body != null || _redirectedToLogin(res)) {
         if (retried || !await _recover(host)) throw _expiredError;
         return _call(host, send, retried: true);
       }
@@ -440,7 +393,6 @@ class PortalService {
         message: '学校门户返回了无法识别的内容',
       );
     }
-    if (probe && body['hasLogin'] == true) _ready.add(host);
     return body;
   }
 
@@ -503,21 +455,13 @@ class PortalService {
 
   static int? _int(Object? v) => v is num ? v.toInt() : int.tryParse('$v');
 
-  Future<Map<String, dynamic>> _newehallGet(
-    String path, {
-    Map<String, dynamic>? query,
-    bool tryExistingSession = false,
-  }) => _call(
+  Future<Map<String, dynamic>> _newehallGet(String path) => _call(
     PortalHost.newehall,
     () => _dio.get<String>(
       '$kNewEhallOrigin$path',
-      queryParameters: {
-        ...?query,
-        '_': DateTime.now().millisecondsSinceEpoch,
-      },
+      queryParameters: {'_': DateTime.now().millisecondsSinceEpoch},
       options: Options(headers: {'X-Requested-With': 'XMLHttpRequest'}),
     ),
-    tryExistingSession: tryExistingSession,
   );
 
   Future<Map<String, dynamic>> _newehallPost(String path, [Object? json]) =>
@@ -536,49 +480,6 @@ class PortalService {
   // ---------------------------------------------------------------------------
   // 一网通办
   // ---------------------------------------------------------------------------
-
-  /// 一网通办 groups online apps separately from FAQs and service guides.
-  /// The portal returns appList without a page count or continuation.
-  Future<List<PortalApp>> searchApps(String keyword) async {
-    final key = keyword.trim();
-    if (key.isEmpty) return const [];
-    if (!isPortalSearchBridgeReady) {
-      throw AppError(
-        AppErrorKind.schemaOrRedirect,
-        message: '请更新网页版桥接脚本',
-        hint: '旧版脚本不支持搜索校园服务，更新后请刷新页面。',
-      );
-    }
-    final response = await _newehallGet(
-      '/jsonp/ywtb/searchAppAndService',
-      query: {'searchKey': key, 'pageNumber': 1, 'pageSize': 25},
-      tryExistingSession: true,
-    );
-    if (response['result'] == 'failed') {
-      throw AppError(
-        AppErrorKind.serverError,
-        message: '一网通办暂时无法搜索服务',
-        hint: '请稍后重试，或在浏览器中搜索。',
-      );
-    }
-    if (response case {
-      'result': 'success',
-      'hasLogin': true,
-      'data': {'appList': final List rows},
-    }) {
-      final apps = <PortalApp>[];
-      for (final row in rows.whereType<Map<String, dynamic>>()) {
-        final app = PortalApp._fromRow(row);
-        if (app != null) apps.add(app);
-      }
-      if (rows.isEmpty || apps.isNotEmpty) return apps;
-    }
-    throw AppError(
-      AppErrorKind.schemaOrRedirect,
-      message: '无法识别一网通办的服务列表',
-      hint: '请在浏览器中打开一网通办查看。',
-    );
-  }
 
   /// Unread message count (the portal's 未读消息 card).
   Future<int?> unreadCount() async {

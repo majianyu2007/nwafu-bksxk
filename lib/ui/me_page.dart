@@ -18,7 +18,6 @@ import '../data/timetable_logic.dart';
 import '../data/vpn/campus_route.dart';
 import 'edu_login_page.dart';
 import '../app/portal_providers.dart';
-import 'campus_services_page.dart';
 import 'degree_page.dart';
 import 'free_rooms_page.dart';
 import 'library_page.dart';
@@ -67,11 +66,6 @@ final meTools = <MeTool>[
     icon: Icons.meeting_room_outlined,
     label: '空教室',
     open: () => const FreeRoomsPage(),
-  ),
-  MeTool(
-    icon: Icons.apps_outlined,
-    label: '校园服务',
-    open: () => const CampusServicesPage(),
   ),
 ];
 

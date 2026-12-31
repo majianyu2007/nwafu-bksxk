@@ -461,10 +461,10 @@ mockResponse = () => ({
   assert.equal((await send('GET', base.replace('https:', 'http:') + 'first.do')).ok, false);
 }
 
-// 17. Searching the portal is read-only; permission does not include writes.
+// 17. Campus messages do not require permission to access the portal directory.
 {
   const url = 'https://newehall.nwafu.edu.cn/jsonp/ywtb/searchAppAndService?searchKey=plan';
-  assert.equal((await send('GET', url)).ok, true);
+  assert.equal((await send('GET', url)).ok, false);
   assert.equal((await send('POST', url)).ok, false);
 }
 

@@ -9,10 +9,9 @@ import '../app/degree_providers.dart';
 import '../app/edu_providers.dart';
 import '../core/errors.dart';
 import '../data/degree_audit.dart';
-import '../data/portal_service.dart' show portalAppLink;
-import 'portal_inbox_page.dart' show openPortalLink;
 import 'edu_login_page.dart';
 import 'layout.dart';
+import 'personal_plan_page.dart';
 import 'widgets.dart';
 import 'widgets/glass.dart';
 
@@ -114,20 +113,6 @@ class _DegreePageState extends ConsumerState<DegreePage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Wrap(
-                      spacing: 12,
-                      children: [
-                        for (final (id, title) in const [
-                          ('4766859113956613', '个人方案查询'),
-                          ('4980269146247992', '学业完成查询'),
-                        ])
-                          TextButton.icon(
-                            icon: const Icon(Icons.open_in_new, size: 16),
-                            label: Text(title),
-                            onPressed: () => openPortalLink(context, portalAppLink(id)!),
-                          ),
-                      ],
-                    ),
                     if (!signedIn)
                       _Message(
                         icon: Icons.school_outlined,
@@ -325,6 +310,13 @@ class _PlanHeader extends StatelessWidget {
                 Text('本学期已选 ${formatCredit(selected)} 学分'),
               Text('${(shownProgress * 100).toStringAsFixed(0)}%'),
             ],
+          ),
+          TextButton.icon(
+            icon: const Icon(Icons.account_tree_outlined, size: 18),
+            label: const Text('查看个人方案'),
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => PersonalPlanPage(planId: plan.id),
+            )),
           ),
           if (plan.computedAt.isNotEmpty) ...[
             const SizedBox(height: 6),

@@ -124,7 +124,6 @@
       if (m === 'GET') {
         return path === '/login' ||
           path === '/jsonp/ywtb/getUnreadMessageCount' ||
-          path === '/jsonp/ywtb/searchAppAndService' ||
           path === '/jsonp/getTagsMessages';
       }
       if (m === 'POST') {
