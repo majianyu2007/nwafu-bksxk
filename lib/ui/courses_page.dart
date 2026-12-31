@@ -12,9 +12,12 @@ import '../app/monitor_providers.dart';
 import '../app/providers.dart';
 import '../core/constants.dart';
 import '../core/errors.dart';
+import '../data/course_advisor.dart';
+import '../data/course_facets.dart';
 import '../data/models.dart';
 import '../data/monitor_engine.dart';
 import '../data/param_builders.dart';
+import 'course_advisor_sheet.dart';
 import 'courses_controller.dart';
 import 'home_page.dart' show creditInfoProvider;
 import 'layout.dart';
@@ -78,7 +81,19 @@ class _CoursesPageState extends ConsumerState<CoursesPage> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(coursesStateProvider);
-    final ctrl = ref.read(coursesProvider);
+    final ctrl = ref.watch(coursesProvider);
+    ref.listen(activeAccountIdProvider, (_, id) {
+      _searchDebounce?.cancel();
+      _selectedKey = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || id == null || ref.read(activeAccountIdProvider) != id) {
+          return;
+        }
+        final next = ref.read(coursesStateProvider);
+        _searchCtrl.text = next.query;
+        if (!next.loadedOnce && !next.loading) ref.read(coursesProvider).load();
+      });
+    });
     final batch = ref.watch(sessionProvider.select((s) => s.activeBatch));
     final sysParams =
         ref.watch(sysParamsProvider).asData?.value ?? SysParams.empty;
@@ -90,16 +105,23 @@ class _CoursesPageState extends ConsumerState<CoursesPage> {
     ];
 
     return LayoutBuilder(
+      key: ValueKey((ctrl.accountId, batch?.code, state.kind)),
       builder: (context, constraints) {
         final wide = constraints.maxWidth >=
             _kMasterDetailBreakpoint * layoutTextScale(context);
-        return Column(
+        final controls = Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
             _Header(
               kind: state.kind,
               kinds: kinds,
               labelOf: sysParams.tabName,
-              onKind: ctrl.setKind,
+              onKind: (kind) {
+                _searchDebounce?.cancel();
+                _searchCtrl.text = state.query;
+                _selectedKey = null;
+                ctrl.setKind(kind);
+              },
               searchCtrl: _searchCtrl,
               onSearch: (q) {
                 _searchDebounce?.cancel();
@@ -117,11 +139,10 @@ class _CoursesPageState extends ConsumerState<CoursesPage> {
               },
               onRefresh: state.loading ? null : ctrl.refreshCatalogOrCourses,
               wide: wide,
+              filtersActive: state.filters.isActive,
+              onFilters: () => _showFilters(ctrl, state.kind, batch?.code),
             ),
-            if (state.kind == CourseKind.xgxk) const _CreditRequirementStrip(),
-            if (state.rows.isNotEmpty || state.paged)
-              _FilterBar(state: state, ctrl: ctrl),
-            if (state.paged)
+            if (state.paged && (!state.catalogComplete || state.loading))
               NoticeStrip(
                 icon: state.catalogComplete
                     ? Icons.offline_pin_outlined
@@ -158,6 +179,15 @@ class _CoursesPageState extends ConsumerState<CoursesPage> {
                     onPressed: ctrl.refreshCatalogOrCourses,
                     child: const Text('重试')),
               ),
+          ],
+        );
+        return Column(
+          children: [
+            // Keep results reachable in landscape and with an open keyboard.
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: constraints.maxHeight * .64),
+              child: SingleChildScrollView(primary: false, child: controls),
+            ),
             Expanded(
               child: wide
                   ? _wideBody(context, state, ctrl, constraints.maxWidth)
@@ -168,6 +198,45 @@ class _CoursesPageState extends ConsumerState<CoursesPage> {
           ],
         );
       },
+    );
+  }
+
+  void _showFilters(CoursesController ctrl, CourseKind kind, String? batch) {
+    FocusScope.of(context).unfocus();
+    showAdaptiveSheet<void>(
+      context,
+      scrollControlled: true,
+      builder: (context) => Consumer(builder: (context, ref, _) {
+        final state = ref.watch(coursesStateProvider);
+        final current = ref.watch(activeAccountIdProvider) == ctrl.accountId &&
+            ref.watch(sessionProvider).activeBatch?.code == batch &&
+            state.kind == kind && identical(ref.watch(coursesProvider), ctrl);
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                title: const Text('筛选课程'),
+                trailing: TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('完成'),
+                ),
+              ),
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: current
+                      ? Column(mainAxisSize: MainAxisSize.min, children: [
+                          if (kind == CourseKind.xgxk) const _CreditRequirementStrip(),
+                          _FilterBar(state: state, ctrl: ctrl),
+                        ])
+                      : const Text('账号、轮次或课程类别已切换，请重新打开筛选'),
+                ),
+              ),
+            ],
+          ),
+        );
+      }),
     );
   }
 
@@ -210,9 +279,10 @@ class _CoursesPageState extends ConsumerState<CoursesPage> {
     return RefreshIndicator(
       onRefresh: ctrl.refreshCatalogOrCourses,
       child: ListView.separated(
-        padding: const EdgeInsets.fromLTRB(12, 4, 12, 88),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
         itemCount: rows.length,
-        separatorBuilder: (_, __) => const SizedBox(height: 10),
+        separatorBuilder: (_, __) => const SizedBox(height: 6),
         itemBuilder: (context, i) => _CourseCard(
           key: ValueKey(_keyOf(rows[i])),
           row: rows[i],
@@ -283,6 +353,8 @@ class _Header extends StatelessWidget {
     required this.onLocalQueryChanged,
     required this.onRefresh,
     required this.wide,
+    required this.filtersActive,
+    required this.onFilters,
   });
 
   final CourseKind kind;
@@ -294,80 +366,119 @@ class _Header extends StatelessWidget {
   final ValueChanged<String> onLocalQueryChanged;
   final VoidCallback? onRefresh;
   final bool wide;
+  final bool filtersActive;
+  final VoidCallback onFilters;
 
   @override
   Widget build(BuildContext context) {
+    final compact = MediaQuery.sizeOf(context).width < 550 * layoutTextScale(context);
     final search = TextField(
       controller: searchCtrl,
       textInputAction: TextInputAction.search,
       decoration: InputDecoration(
         hintText: kind.isBrowseOnly ? '本地搜索课程名、课程号或教师' : '课程名或课程号',
-        prefixIcon: const Icon(Icons.search),
-        suffixIcon: IconButton(
-          icon: const Icon(Icons.arrow_forward),
-          tooltip: '搜索',
-          onPressed: () => onSearch(searchCtrl.text.trim()),
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        prefixIcon: compact ? null : const Icon(Icons.search),
+        suffixIcon: ValueListenableBuilder(
+          valueListenable: searchCtrl,
+          builder: (_, value, __) => Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (value.text.isNotEmpty)
+                IconButton(
+                  tooltip: '清空搜索',
+                  icon: const Icon(Icons.clear),
+                  onPressed: () {
+                    searchCtrl.clear();
+                    onSearch('');
+                  },
+                ),
+              if (!compact || value.text.isEmpty)
+                IconButton(
+                icon: Icon(compact ? Icons.search : Icons.arrow_forward),
+                tooltip: '搜索',
+                onPressed: () => onSearch(searchCtrl.text.trim()),
+              ),
+            ],
+          ),
         ),
       ),
       onChanged: kind.isBrowseOnly ? onLocalQueryChanged : null,
       onSubmitted: (q) => onSearch(q.trim()),
     );
-    final chips = SizedBox(
-      height: 32 + MediaQuery.textScalerOf(context).scale(20),
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        padding: EdgeInsets.symmetric(horizontal: wide ? 0 : 12),
-        children: [
-          for (final k in kinds)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              child: ChoiceChip(
-                label: Text(labelOf(k)),
-                selected: k == kind,
-                onSelected: (_) => onKind(k),
-              ),
+    final chips = Row(
+      children: [
+        Expanded(
+          child: SizedBox(
+            height: 28 + MediaQuery.textScalerOf(context).scale(20),
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: EdgeInsets.symmetric(horizontal: wide ? 0 : 12),
+              children: [
+                for (final k in kinds)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: ChoiceChip(
+                      label: Text(labelOf(k)),
+                      selected: k == kind,
+                      onSelected: (_) => onKind(k),
+                    ),
+                  ),
+              ],
             ),
-        ],
-      ),
+          ),
+        ),
+        if (kinds.length > 1)
+          PopupMenuButton<CourseKind>(
+            tooltip: '全部课程类别',
+            initialValue: kind,
+            icon: const Icon(Icons.arrow_drop_down_circle_outlined),
+            onSelected: onKind,
+            itemBuilder: (_) => [
+              for (final k in kinds)
+                PopupMenuItem(value: k, child: Text(labelOf(k))),
+            ],
+          ),
+      ],
     );
 
     return Material(
       color: Theme.of(context).colorScheme.surface,
       child: Column(
         children: [
-          PageHeader(
-            title: '选课',
-            actions: [
-              IconButton(
-                tooltip: kind.isBrowseOnly ? '更新完整目录' : '刷新',
-                icon: const Icon(Icons.refresh),
-                onPressed: onRefresh,
-              ),
-            ],
-          ),
-          if (wide)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
-                children: [
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 420),
-                    child: search,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 4, 0),
+            child: Row(
+              children: [
+                Expanded(child: search),
+                if (wide) Expanded(flex: 2, child: chips),
+                CourseAdvisorButton(
+                  kind: kind,
+                  compact: compact || wide,
+                  onKind: onKind,
+                  classBuilder: (row, tc) => _CandidateClass(
+                    row: row, teachingClass: tc, kind: kind,
                   ),
-                  const SizedBox(width: 16),
-                  Expanded(child: chips),
-                ],
-              ),
-            )
-          else ...[
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: search,
+                ),
+                IconButton(
+                  tooltip: '筛选课程',
+                  isSelected: filtersActive,
+                  onPressed: onFilters,
+                  icon: Badge(
+                    isLabelVisible: filtersActive,
+                    child: const Icon(Icons.tune),
+                  ),
+                ),
+                IconButton(
+                  tooltip: kind.isBrowseOnly ? '更新完整目录' : '刷新',
+                  icon: const Icon(Icons.refresh),
+                  onPressed: onRefresh,
+                ),
+              ],
             ),
-            const SizedBox(height: 10),
-            chips,
-          ],
-          const SizedBox(height: 6),
+          ),
+          if (!wide) chips,
           const Divider(height: 1),
         ],
       ),
@@ -381,6 +492,18 @@ mixin _CourseActions<T extends ConsumerStatefulWidget> on ConsumerState<T> {
   String? _busyClassId;
 
   CoursesController get _ctrl => ref.read(coursesProvider);
+
+  // Dialogs can outlive a tab/round switch. A confirmation belongs only to
+  // the exact student, batch and category from which the action was started.
+  (String?, String?, String?, CourseKind) get _actionScope {
+    final session = ref.read(sessionProvider);
+    return (
+      ref.read(activeAccountIdProvider),
+      session.student?.studentCode,
+      session.activeBatch?.code,
+      ref.read(coursesStateProvider).kind,
+    );
+  }
 
   /// The active round is a 预选 (volunteer) round.
   bool get _volunteerRound =>
@@ -397,6 +520,7 @@ mixin _CourseActions<T extends ConsumerStatefulWidget> on ConsumerState<T> {
     } catch (_) {
       // Fall through to the global list.
     }
+    if (!mounted) return null;
     if (grades.isEmpty) {
       try {
         grades = await ref.read(infoServiceProvider).fetchVolunteerGrades();
@@ -441,17 +565,18 @@ mixin _CourseActions<T extends ConsumerStatefulWidget> on ConsumerState<T> {
 
   Future<void> _grab(TeachingClass tc) async {
     if (_busyClassId != null) return;
+    final origin = _actionScope;
     setState(() => _busyClassId = tc.teachingClassId);
     try {
       if (tc.isConflict && !await _confirmConflict(tc, monitor: false)) return;
-      if (!mounted) return;
+      if (!mounted || origin != _actionScope) return;
       String? grade;
       if (_volunteerRound) {
         grade = await _pickVolunteerGrade(tc);
-        if (grade == null || !mounted) return;
+        if (grade == null || !mounted || origin != _actionScope) return;
       }
       final selections = await _resolveSelectionsIfNeeded(tc);
-      if (selections == null || !mounted) return;
+      if (selections == null || !mounted || origin != _actionScope) return;
       final (testId, book) = selections;
       final outcome = await _ctrl.grabNow(tc,
           testTeachingClassId: testId,
@@ -480,6 +605,7 @@ mixin _CourseActions<T extends ConsumerStatefulWidget> on ConsumerState<T> {
 
   Future<void> _toggleMonitor(TeachingClass tc, {required bool watched}) async {
     if (_busyClassId != null) return;
+    final origin = _actionScope;
     if (watched) {
       _ctrl.removeFromMonitor(tc);
       showToast(context, '已取消监控：${tc.courseName}');
@@ -492,15 +618,15 @@ mixin _CourseActions<T extends ConsumerStatefulWidget> on ConsumerState<T> {
         // A conflicting class is polled but never submitted unless the user
         // opts in; ask up front instead of watching forever.
         allowConflict = await _confirmConflict(tc, monitor: true);
-        if (!mounted) return;
+        if (!mounted || origin != _actionScope) return;
       }
       String? grade;
       if (_volunteerRound) {
         grade = await _pickVolunteerGrade(tc);
-        if (grade == null || !mounted) return;
+        if (grade == null || !mounted || origin != _actionScope) return;
       }
       final selections = await _resolveSelectionsIfNeeded(tc);
-      if (selections == null || !mounted) return;
+      if (selections == null || !mounted || origin != _actionScope) return;
       final (testId, book) = selections;
       final watch = _ctrl.addToMonitor(tc,
           testTeachingClassId: testId,
@@ -529,7 +655,7 @@ mixin _CourseActions<T extends ConsumerStatefulWidget> on ConsumerState<T> {
     String? book;
     if (tc.hasTest && tc.testTeachingClassId.isEmpty) {
       testId = await _pickTestClass(tc);
-      if (testId == null || testId.isEmpty) return null;
+      if (testId == null || testId.isEmpty || !mounted) return null;
     } else if (tc.hasTest) {
       testId = tc.testTeachingClassId;
     }
@@ -651,6 +777,56 @@ mixin _CourseActions<T extends ConsumerStatefulWidget> on ConsumerState<T> {
   }
 }
 
+class _CandidateClass extends ConsumerStatefulWidget {
+  const _CandidateClass({
+    required this.row,
+    required this.teachingClass,
+    required this.kind,
+  });
+  final CourseRow row;
+  final TeachingClass teachingClass;
+  final CourseKind kind;
+
+  @override
+  ConsumerState<_CandidateClass> createState() => _CandidateClassState();
+}
+
+class _CandidateClassState extends ConsumerState<_CandidateClass>
+    with _CourseActions<_CandidateClass> {
+  @override
+  Widget build(BuildContext context) =>
+      _tile(widget.teachingClass, widget.row, widget.kind, bordered: false);
+}
+
+class _ClassCount extends ConsumerWidget {
+  const _ClassCount(this.classes);
+  final List<TeachingClass> classes;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final volunteer = ref.watch(
+      sessionProvider.select((s) => s.activeBatch?.isVolunteerRound ?? false),
+    );
+    var open = 0;
+    var known = 0;
+    for (final tc in classes) {
+      final seats = availableSeats(tc, volunteerRound: volunteer);
+      if (seats == null) continue;
+      known++;
+      if (seats > 0) open++;
+    }
+    final allKnown = known == classes.length && known > 0;
+    final colors = Theme.of(context).colorScheme;
+    return Text(
+      allKnown ? '$open/$known 班有余量' : '${classes.length} 班',
+      style: TextStyle(
+        color: allKnown && open == 0 ? colors.error : colors.onSurfaceVariant,
+        fontSize: 12,
+      ),
+    );
+  }
+}
+
 /// Course-level summary line: number, credit, category, department.
 String courseMeta(CourseRow row) => [
       row.courseNumber,
@@ -678,8 +854,6 @@ class _CourseListTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final classes = row.teachingClasses;
-    final open =
-        classes.where((c) => !c.hasCapacityInfo || c.remaining > 0).length;
     return Material(
       color: selected ? scheme.secondaryContainer : Colors.transparent,
       borderRadius: BorderRadius.circular(12),
@@ -731,18 +905,7 @@ class _CourseListTile extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              Text(
-                classes.isNotEmpty && classes.first.hasCapacityInfo
-                    ? '$open/${classes.length} 班可选'
-                    : '${classes.length} 班',
-                style: TextStyle(
-                    color: classes.isNotEmpty &&
-                            open == 0 &&
-                            classes.first.hasCapacityInfo
-                        ? scheme.error
-                        : scheme.onSurfaceVariant,
-                    fontSize: 12),
-              ),
+              _ClassCount(classes),
               Icon(Icons.chevron_right,
                   size: 18,
                   color:
@@ -838,8 +1001,6 @@ class _CourseCardState extends ConsumerState<_CourseCard>
     final scheme = Theme.of(context).colorScheme;
     final row = widget.row;
     final classes = row.teachingClasses;
-    final open =
-        classes.where((c) => !c.hasCapacityInfo || c.remaining > 0).length;
 
     return GlassCard(
       padding: EdgeInsets.zero,
@@ -850,7 +1011,7 @@ class _CourseCardState extends ConsumerState<_CourseCard>
                 ? null
                 : () => setState(() => _expanded = !_expanded),
             child: Padding(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               child: Row(
                 children: [
                   Expanded(
@@ -893,16 +1054,7 @@ class _CourseCardState extends ConsumerState<_CourseCard>
                   if (classes.isNotEmpty)
                     Row(
                       children: [
-                        Text(
-                            classes.first.hasCapacityInfo
-                                ? '$open/${classes.length} 班可选'
-                                : '${classes.length} 班',
-                            style: TextStyle(
-                                color:
-                                    open == 0 && classes.first.hasCapacityInfo
-                                        ? scheme.error
-                                        : scheme.onSurfaceVariant,
-                                fontSize: 12)),
+                        _ClassCount(classes),
                         Icon(_expanded ? Icons.expand_less : Icons.expand_more,
                             color: scheme.onSurfaceVariant),
                       ],
@@ -929,8 +1081,9 @@ class _CreditRequirementStrip extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final scheme = Theme.of(context).colorScheme;
-    final credit = ref.watch(creditInfoProvider).asData?.value;
-    final reqs = credit?.requirements ?? const [];
+    final status = ref.watch(creditInfoProvider);
+    if (status.isLoading || status.hasError) return const SizedBox.shrink();
+    final reqs = status.requireValue.requirements;
     if (reqs.isEmpty) return const SizedBox.shrink();
     return SizedBox(
       height: 24 + MediaQuery.textScalerOf(context).scale(20),
@@ -941,14 +1094,22 @@ class _CreditRequirementStrip extends ConsumerWidget {
         separatorBuilder: (_, __) => const SizedBox(width: 8),
         itemBuilder: (_, i) {
           final r = reqs[i];
+          final missing = PublicCreditGap(r).missing ?? 0.0;
+          final short = missing > 0;
           return Tooltip(
             message: '${r.category}\n要求学分 ${r.required}，已修 ${r.earned}',
             child: Chip(
               visualDensity: VisualDensity.compact,
+              backgroundColor: short ? scheme.secondaryContainer : null,
               label: Text(
-                  '${r.category.replaceAll(_editionSuffixRe, '')}  ${r.earned}/${r.required}',
-                  style:
-                      TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+                '${r.category.replaceAll(_editionSuffixRe, '')}  '
+                '${r.earned.isEmpty ? '未知' : r.earned}/${r.required.isEmpty ? '未知' : r.required}'
+                '${short ? ' · 差 ${creditText(missing)}' : ''}',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: short ? scheme.onSecondaryContainer : scheme.onSurfaceVariant,
+                ),
+              ),
             ),
           );
         },
@@ -957,38 +1118,113 @@ class _CreditRequirementStrip extends ConsumerWidget {
   }
 }
 
-/// Local facets for downloaded courses, with enrollment-only switches hidden
-/// for the query-only whole-school catalogue.
-class _FilterBar extends StatelessWidget {
+final _filterDictionaryProvider = FutureProvider<Map<String, List<DictEntry>>>(
+    (ref) => ref.watch(publicInfoServiceProvider).fetchDictionary());
+
+final _programOptionsProvider = FutureProvider.autoDispose
+    .family<ProgramOptions, (String, CourseKind, CourseFacet)>((ref, key) {
+  final (account, kind, field) = key;
+  final scope = ref.watch(sessionScopeProvider(account));
+  return ProgramOptions.fetch(scope.client, kind, field);
+});
+
+/// The sheet owns scrolling; allow long labels and controls to wrap even on
+/// a narrow phone. Keep filters accessible after an empty or failed query.
+class _FilterBar extends ConsumerWidget {
   const _FilterBar({required this.state, required this.ctrl});
   final CoursesState state;
   final CoursesController ctrl;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final f = state.filters;
-    final scheme = Theme.of(context).colorScheme;
-    final chips = <Widget>[];
-    final types = state.publicTypes;
-    final departments = state.departments;
-    if (types.length > 1) {
-      chips.add(_FacetMenu(
-        label: '类别',
-        value: f.publicType,
-        options: types,
-        onChanged: (v) => ctrl.setFilters(f.copyWith(publicType: v)),
+    final kind = state.kind;
+    final theme = Theme.of(context);
+    final local = <Widget>[];
+    final official = <Widget>[];
+    final errors = <Widget>[];
+    var loading = false;
+    var useLocalCategory = kind != CourseKind.xgxk || f.publicType != null;
+
+    void menu(CourseFacet field, List<DictEntry>? options) {
+      final value = f.official[field];
+      if ((options == null || options.isEmpty) && value == null) return;
+      official.add(_FacetMenu(
+        label: field.label,
+        value: value?.name,
+        options: options ?? const [],
+        onChanged: (v) => ctrl.setFilters(f.select(field, v)),
       ));
     }
-    if (departments.length > 1) {
-      chips.add(_FacetMenu(
-        label: '开课单位',
-        value: f.department,
-        options: departments,
-        onChanged: (v) => ctrl.setFilters(f.copyWith(department: v)),
+
+    void loadError(String label, Object error, VoidCallback retry) {
+      errors.add(NoticeStrip(
+        margin: EdgeInsets.zero,
+        icon: Icons.cloud_off_outlined,
+        error: true,
+        text: '$label：${error is AppError ? error.message : error}',
+        action: TextButton(onPressed: retry, child: const Text('重试')),
       ));
     }
+
     if (!state.paged) {
-      chips.addAll([
+      final params = ref.watch(sysParamsProvider).asData?.value.raw;
+      final dict = ref.watch(_filterDictionaryProvider);
+      loading = dict.isLoading;
+      if (dict.hasError) {
+        loadError('课程字典', dict.error!,
+            () => ref.invalidate(_filterDictionaryProvider));
+      }
+      final data = dict.asData?.value;
+      if (kind == CourseKind.fawkc ||
+          (kind == CourseKind.fxkc && '${params?['displayAllFX']}' == '1')) {
+        final grade = f.official[CourseFacet.grade]?.code;
+        final college = f.official[CourseFacet.college]?.code;
+        for (final field in const [
+          CourseFacet.grade, CourseFacet.college, CourseFacet.major,
+        ]) {
+          if (field == CourseFacet.major && (grade == null || college == null)) {
+            official.add(const Text('选好年级和院系后可选专业'));
+            continue;
+          }
+          final provider = _programOptionsProvider((ctrl.accountId, kind, field));
+          final result = ref.watch(provider);
+          loading = loading || result.isLoading;
+          if (result.hasError) {
+            loadError(field.label, result.error!, () => ref.invalidate(provider));
+          }
+          final options = result.asData?.value;
+          final entries = field == CourseFacet.major
+              ? options?.majorsFor(grade!, college!)
+              : options?.entries;
+          menu(field, entries);
+          if (entries != null && entries.isEmpty) {
+            official.add(Text('暂无匹配的${field.label}'));
+          }
+        }
+      }
+      if (kind == CourseKind.xgxk) {
+        final categories = data?['XGXKLB'];
+        if (categories == null || categories.isEmpty) {
+          useLocalCategory = !f.official.containsKey(CourseFacet.publicCategory);
+        }
+        if (!useLocalCategory) menu(CourseFacet.publicCategory, categories);
+        if ('${params?['displayCourseSection']}' == '1') {
+          menu(CourseFacet.section, data?['KCBK']);
+        }
+      } else {
+        menu(CourseFacet.nature, data?['KCXZ']);
+        if ('${params?['kclbNotDisplay']}' != '1') {
+          menu(CourseFacet.type, data?['KCLB']);
+        }
+        if (kind == CourseKind.cxkc) {
+          menu(CourseFacet.retake, const [
+            DictEntry(code: '1', name: '缓考首修'),
+            DictEntry(code: '2', name: '重修'),
+          ]);
+        }
+      }
+      local.addAll([
         FilterChip(
           label: const Text('无冲突'),
           selected: f.hideConflict,
@@ -1001,46 +1237,94 @@ class _FilterBar extends StatelessWidget {
         ),
       ]);
     }
-    if (state.hasOnline) {
-      chips.add(FilterChip(
+    if (state.hasOnline || f.onlyOnline) {
+      local.add(FilterChip(
         label: const Text('网课'),
         selected: f.onlyOnline,
         onSelected: (v) => ctrl.setFilters(f.copyWith(onlyOnline: v)),
       ));
     }
-    if (f.isActive) {
-      chips.add(ActionChip(
-        avatar: const Icon(Icons.clear, size: 16),
-        label: const Text('清除'),
-        onPressed: () => ctrl.setFilters(const CourseFilters()),
+    void localMenu(String label, String? value, List<String> options,
+        CourseFilters Function(String?) updated) {
+      if (options.isEmpty && value == null) return;
+      local.add(_FacetMenu(
+        label: label,
+        value: value,
+        options: options.map((v) => DictEntry(code: v, name: v)),
+        onChanged: (entry) => ctrl.setFilters(updated(entry?.code)),
       ));
     }
-    if (chips.isEmpty) return const SizedBox.shrink();
-    final classCount =
-        state.visibleRows.fold<int>(0, (n, r) => n + r.teachingClasses.length);
-    return Container(
-      color: scheme.surface,
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
-      child: Row(
+
+    if (useLocalCategory) {
+      localMenu('通识类别', f.publicType, state.publicTypes,
+          (v) => f.copyWith(publicType: v));
+    }
+    localMenu('开课单位', f.department, state.departments,
+        (v) => f.copyWith(department: v));
+    if (state.paged) {
+      localMenu('学分类别', f.creditType, state.creditTypes,
+          (v) => f.copyWith(creditType: v));
+      localMenu('学分', f.credit, state.credits, (v) => f.copyWith(credit: v));
+    }
+    final rows = state.filteredRows;
+    final classes = rows.fold<int>(0, (n, r) => n + r.teachingClasses.length);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Expanded(
-            child: SizedBox(
-              height: 28 + MediaQuery.textScalerOf(context).scale(20),
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: chips.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 8),
-                itemBuilder: (_, i) => chips[i],
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text('${rows.length} 门 · $classes 个教学班${state.paged ? '（本地）' : ''}',
+                  style: theme.textTheme.titleSmall),
+              TextButton.icon(
+                icon: const Icon(Icons.clear, size: 18),
+                label: const Text('清除筛选'),
+                onPressed: f.isActive
+                    ? () => ctrl.setFilters(const CourseFilters())
+                    : null,
+              ),
+            ],
+          ),
+          if (loading || state.loading) const LinearProgressIndicator(minHeight: 2),
+          if (state.error != null)
+            NoticeStrip(
+              margin: EdgeInsets.zero,
+              icon: Icons.cloud_off_outlined,
+              error: true,
+              text: state.error!,
+              action: TextButton(
+                onPressed: ctrl.refreshCatalogOrCourses,
+                child: const Text('重试'),
               ),
             ),
-          ),
-          const SizedBox(width: 12),
-          Text(
-            state.paged
-                ? '${state.filteredRows.length} 门（本地）'
-                : '${state.visibleRows.length} 门 $classCount 班',
-            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-          ),
+          if (official.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text('选课系统筛选', style: theme.textTheme.labelLarge),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: official,
+            ),
+          ],
+          ...errors,
+          if (local.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text('本地筛选', style: theme.textTheme.labelLarge),
+            Wrap(spacing: 8, runSpacing: 4, children: local),
+            if (!state.paged)
+              Text(
+                state.volunteerRound
+                    ? '余量按第一志愿人数计算。冲突或余量未知的班不计入对应筛选结果。'
+                    : '冲突或余量未知的班不计入对应筛选结果。',
+                style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant),
+              ),
+          ],
         ],
       ),
     );
@@ -1092,23 +1376,28 @@ class _FacetMenu extends StatelessWidget {
   });
   final String label;
   final String? value;
-  final List<String> options;
-  final ValueChanged<String?> onChanged;
+  final Iterable<DictEntry> options;
+  final ValueChanged<DictEntry?> onChanged;
 
   @override
   Widget build(BuildContext context) {
-    return PopupMenuButton<String?>(
+    return PopupMenuButton<DictEntry>(
       tooltip: label,
-      onSelected: (v) => onChanged(v == '' ? null : v),
+      onSelected: (v) {
+        if (context.mounted) onChanged(v.code.isEmpty ? null : v);
+      },
       itemBuilder: (context) => [
-        PopupMenuItem<String?>(value: '', child: Text('全部$label')),
+        PopupMenuItem(
+          value: const DictEntry(code: '', name: ''),
+          child: Text('全部$label'),
+        ),
         const PopupMenuDivider(),
         for (final o in options)
-          PopupMenuItem<String?>(value: o, child: Text(o)),
+          PopupMenuItem(value: o, child: Text(o.name)),
       ],
       child: Chip(
         avatar: Icon(value == null ? Icons.filter_list : Icons.check, size: 16),
-        label: Text(value ?? label),
+        label: Text(value == null ? label : '$label · $value', softWrap: true),
         backgroundColor: value == null
             ? null
             : Theme.of(context).colorScheme.secondaryContainer,
@@ -1354,8 +1643,8 @@ class _ErrorState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [

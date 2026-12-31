@@ -320,7 +320,7 @@ class _RootShellState extends ConsumerState<RootShell>
                   builder: (context, c) {
                     final narrow = c.maxWidth < 380;
                     return Padding(
-                      padding: EdgeInsets.all(narrow ? 8 : 12),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
                         child: SegmentedButton<int>(
@@ -583,7 +583,8 @@ class _RootShellState extends ConsumerState<RootShell>
         return AuroraBackground(
           child: Scaffold(
             backgroundColor: Colors.transparent,
-            extendBody: true,
+            // The course pager and the last teaching class must stay tappable.
+            extendBody: _index != 1,
             body: content,
             bottomNavigationBar: GlassCapsuleNavBar(
               selectedIndex: _index,
