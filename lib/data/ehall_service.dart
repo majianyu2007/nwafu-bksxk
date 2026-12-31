@@ -21,6 +21,7 @@ import 'academic_calendar.dart' show calendarDate, schoolDate;
 import 'cas_client.dart';
 import 'degree_audit.dart';
 import 'edu_models.dart';
+import 'plan_courses.dart';
 
 const kEhallOrigin = 'https://ehall.nwafu.edu.cn';
 final _ehallAuthServerHost = Uri.parse(kAuthServer).host;
@@ -32,7 +33,8 @@ enum EmapApp {
   grades('cjcx', '4768574631264620'),
   exams('studentWdksapApp', '4768687067472349'),
   rooms('kxjas', '4768402106681759'),
-  degree('xywccx', '4980269146247992');
+  degree('xywccx', '4980269146247992'),
+  personalPlan('xsfacx', '4766859113956613');
 
   const EmapApp(this.path, this.appId);
   final String path;
@@ -206,9 +208,13 @@ class EhallService {
       if (!await _recoverLogin(app)) throw _expiredError;
       return _post(app, path, form, retried: true);
     }
+    // 个人方案查询 owns the session; its course table is a shared EMAP module.
+    final module = app == EmapApp.personalPlan && path == _planCoursePath
+        ? 'jwpubapp'
+        : app.path;
     final res = await _send(
       () => _dio.post<String>(
-        '$kEhallOrigin/jwapp/sys/${app.path}/$path',
+        '$kEhallOrigin/jwapp/sys/$module/$path',
         data: form,
         options: Options(
           contentType: Headers.formUrlEncodedContentType,
@@ -690,6 +696,55 @@ class EhallService {
   // -------------------------------------------------------------------------
   // Degree audit (学业完成查询, xywccx). Read-only: 重新计算 is never posted.
   // -------------------------------------------------------------------------
+
+  static const _planCoursePath = 'modules/pyfa/kzkccx.do';
+
+  /// Read only a plan listed for this identity. The shared module also serves
+  /// the school-wide catalogue, so never accept an unfiltered response.
+  Future<PlanCourses> planCourses(String username, String planId) async {
+    if (kIsWeb && !isPlanCourseBridgeReady) {
+      throw AppError(AppErrorKind.schemaOrRedirect,
+          message: '查看学期课程需要更新桥接脚本', hint: '请更新至 v$kRecommendedWebBridgeVersion 或更高版本并刷新页面。');
+    }
+    if (username.isEmpty || planId.isEmpty) {
+      throw AppError(AppErrorKind.account, message: '请重新选择个人培养方案');
+    }
+    const app = EmapApp.personalPlan;
+    final plans = await rows(app, 'modules/pyfacxepg/grpyfacx.do', 'grpyfacx');
+    if (!plans.any((r) => r['XH']?.toString().trim() == username &&
+        r['PYFADM']?.toString().trim() == planId)) {
+      throw AppError(AppErrorKind.account, message: '当前账号的培养方案已变化，请刷新学业进度');
+    }
+    final courses = <PlanCourse>[];
+    final ids = <String>{};
+    int? total;
+    try {
+      for (var page = 1; ; page++) {
+        final result = await _rowPage(app, _planCoursePath, 'kzkccx', {
+          'PYFADM': planId, 'pageNumber': '$page', 'pageSize': '200',
+        });
+        final count = int.tryParse('${result.total}');
+        if (count == null || count < 0 || (total != null && total != count) ||
+            courses.length + result.rows.length > count) {
+          throw const FormatException('Inconsistent curriculum count');
+        }
+        total = count;
+        for (final r in result.rows) {
+          final id = r['WID']?.toString().trim() ?? '';
+          if (r['PYFADM']?.toString().trim() != planId ||
+              (id.isNotEmpty && !ids.add(id))) {
+            throw const FormatException('Wrong plan or repeated page');
+          }
+          courses.add(PlanCourse.fromRow(r));
+        }
+        if (courses.length == total) return PlanCourses(courses, DateTime.now());
+        if (result.rows.isEmpty) throw const FormatException('Missing page');
+      }
+    } on FormatException {
+      throw AppError(AppErrorKind.schemaOrRedirect,
+          message: '培养方案课程数据不完整，未覆盖已保存的清单', hint: '请稍后重试。');
+    }
+  }
 
   /// Every training plan of [username] with its group tree. Selected credits
   /// (已选学分) need one request per group; they are fetched [parallel] at a

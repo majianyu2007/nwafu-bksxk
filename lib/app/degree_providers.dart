@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/errors.dart';
 import '../data/degree_audit.dart';
+import '../data/plan_courses.dart';
 import 'edu_providers.dart';
 import 'providers.dart';
 
@@ -92,3 +93,33 @@ final degreeProvider = StateNotifierProvider<DegreeController, DegreeState>(
     ref.watch(eduSessionProvider.select((s) => s.account?.username)),
   ),
 );
+
+typedef PlanCourseState = ({PlanCourses? data, bool loading, AppError? error});
+
+/// Read the last complete snapshot immediately. Do not restart the expensive
+/// credit audit or write a response after an account change.
+final planCoursesProvider = StreamProvider.autoDispose
+    .family<PlanCourseState, String>((ref, planId) async* {
+  final user = ref.watch(eduSessionProvider.select((s) => s.account?.username));
+  if (user == null) return;
+  final session = ref.read(eduSessionProvider.notifier);
+  final epoch = session.epoch;
+  final storage = ref.read(storageProvider);
+  final ehall = ref.watch(eduClientProvider).ehall;
+  var active = true;
+  ref.onDispose(() => active = false);
+  bool current() => active && session.isCurrent(epoch);
+  final cached = PlanCourses.decode(storage.eduPlanCourses(user, planId));
+  if (cached != null) yield (data: cached, loading: true, error: null);
+  if (!current()) return;
+  try {
+    final result = await ehall.planCourses(user, planId);
+    await session.cacheFor(user, current,
+        () => storage.setEduPlanCourses(user, planId, result.encode()));
+    if (current()) yield (data: result, loading: false, error: null);
+  } on AppError catch (error) {
+    if (current()) {
+      yield (data: cached, loading: false, error: error);
+    }
+  }
+});

@@ -409,6 +409,11 @@ class Storage {
   Future<void> setEduDegreeAudit(String accountId, String json) =>
       _prefs.setString(_eduKey(accountId, 'degree'), json);
 
+  String? eduPlanCourses(String accountId, String planId) =>
+      _prefs.getString(_eduKey(accountId, 'planCourses::$planId'));
+  Future<void> setEduPlanCourses(String accountId, String planId, String json) =>
+      _prefs.setString(_eduKey(accountId, 'planCourses::$planId'), json);
+
   /// Drops cached rows for one identity. Old unscoped caches are never read.
   Future<void> clearEduData(String accountId) async {
     final prefix = _eduKey(accountId, '');
