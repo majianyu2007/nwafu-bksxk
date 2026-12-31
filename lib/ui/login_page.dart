@@ -73,17 +73,17 @@ class _LoginPageState extends ConsumerState<LoginPage> {
   /// direct requests to the school server will be blocked. Prompt the user to
   /// install it. Native builds skip this entirely.
   void _maybePromptWebBridge() {
-    if (!isWebRuntime || isWebBridgeReady) return;
+    if (!isWebRuntime || (isWebBridgeReady && !needsSelectionBridgeUpdate)) return;
     final configured = Uri.tryParse(ref.read(storageProvider).origin());
     if (configured?.host != Uri.parse(Env.defaultOrigin).host) return;
     showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('网页版需要安装配套脚本'),
+        title: Text(needsSelectionBridgeUpdate ? '请更新选课桥接脚本' : '网页版需要安装配套脚本'),
         content: const Text(
           '浏览器不允许网页直接访问学校接口，需要一个配套脚本转发请求。\n\n'
           '1. 安装 Tampermonkey 或 ScriptCat 扩展\n'
-          '2. 安装「西农教务助手 · 网页版桥接」脚本\n'
+          '2. 安装或更新「西农教务助手 · 网页版桥接」至 v$kRecommendedWebBridgeVersion 或更新版本\n'
           '3. 刷新本页面\n\n'
           '桌面端和手机端不需要此步骤。',
         ),

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         西农教务助手 · 网页版桥接 (NWAFU Web Bridge)
 // @namespace    cn.edu.nwafu.bksxk.webbridge
-// @version      1.5.2
+// @version      1.5.3
 // @description  让西农教务助手网页版访问学校接口：选课、站内统一身份认证登录与自动重登，以及课表、成绩、考试、空教室、学业进度、消息与图书馆。仅在校园网内或可访问学校服务的网络下有效。
 // @author       nwafu-bksxk
 // @match        https://mjy.js.org/nwafu-bksxk/*
@@ -38,7 +38,7 @@
 (function () {
   'use strict';
 
-  var BRIDGE_VERSION = '1.5.2';
+  var BRIDGE_VERSION = '1.5.3';
   var API_HOST = 'bksxk.nwafu.edu.cn';
   var EDU_HOST = 'ehall.nwafu.edu.cn';
   var PORTAL_HOST = 'newehall.nwafu.edu.cn';
@@ -124,6 +124,7 @@
       if (m === 'GET') {
         return path === '/login' ||
           path === '/jsonp/ywtb/getUnreadMessageCount' ||
+          path === '/jsonp/ywtb/searchAppAndService' ||
           path === '/jsonp/getTagsMessages';
       }
       if (m === 'POST') {
@@ -308,7 +309,10 @@
   // pins a verified-fresh `route` (highest sysparam.do `initTimestamp`).
   // Academic hosts (ehall/newehall/booking-lib/authserver) still use
   // `anonymous: false` to carry the browser's official CAS session.
+  // Public requests only share the cluster route. A login creates its own
+  // session; late responses cannot overwrite another account's cookies.
   var bksxkCookies = {};
+  var sessions = new Map();
   var bksxkHighestInitTs = 0;
   var bksxkRouteReady = false;
   var bksxkProbeCallbacks = null;
@@ -323,28 +327,34 @@
     return null;
   }
 
-  function mergeBksxkSetCookies(rawHeaders) {
-    if (!rawHeaders) return;
-    var lines = String(rawHeaders).split(/\r?\n/);
-    for (var i = 0; i < lines.length; i++) {
-      var m = /^set-cookie:\s*([^=\s]+)=([^;\r\n]*)/i.exec(lines[i]);
-      if (!m) continue;
-      var name = m[1].trim();
-      var val = m[2].trim();
-      if (!val) continue;
-      if (/^route$/i.test(name)) bksxkCookies.route = val;
-      else if (/^jsessionid$/i.test(name)) bksxkCookies.JSESSIONID = val;
+  function mergeBksxkSetCookies(jar, rawHeaders) {
+    // Some managers fold multiple Set-Cookie lines. Don't split Expires dates.
+    var re = /(?:^set-cookie:\s*|,\s*)(route|JSESSIONID|_WEU)=([^;,\r\n]*)/gim;
+    var match;
+    while ((match = re.exec(rawHeaders))) {
+      var name = match[1].toLowerCase() === 'route' ? 'route' : match[1].toUpperCase();
+      if (name !== 'route' && jar === bksxkCookies) continue;
+      var value = match[2].trim();
+      if (value) jar[name] = value;
+      else delete jar[name];
     }
   }
 
-  function serializeBksxkCookies() {
-    var parts = [];
-    for (var k in bksxkCookies) {
-      if (Object.prototype.hasOwnProperty.call(bksxkCookies, k) && bksxkCookies[k]) {
-        parts.push(k + '=' + bksxkCookies[k]);
-      }
-    }
-    return parts.join('; ');
+  function rememberLogin(resp, jar) {
+    if (resp.status !== 200) return;
+    var result;
+    try {
+      var text = typeof resp.response === 'string' ? resp.response :
+        resp.response ? new TextDecoder().decode(resp.response) : resp.responseText;
+      result = JSON.parse(text);
+    } catch (_) { return; }
+    var data = result && result.data;
+    if (!data || String(result.code) !== '1' || !data.token || !data.number) return;
+    var account = String(data.number);
+    sessions.forEach(function (session, key) {
+      if (session.account === account) sessions.delete(key);
+    });
+    sessions.set(String(data.token), { account: account, cookies: jar });
   }
 
   function parseInitTsFromBody(text) {
@@ -446,7 +456,7 @@
     var self = this;
     var url = new URL(this._url, win.location.href);
     var academic = url.hostname !== API_HOST;
-    if (academic && !isEduRead(this._method, url)) {
+    if (academic ? !isEduRead(this._method, url) : !isHttpsCampus(url)) {
       this.status = 0;
       this.readyState = 4;
       this._emitReadyState();
@@ -456,6 +466,8 @@
     }
 
     var refreshRoute = false;
+    var token = '';
+    var login = url.pathname === '/xsxkapp/sys/xsxkapp/student/check/login.do';
     var sendHeaders = {};
     for (var hk in this._headers) {
       if (!Object.prototype.hasOwnProperty.call(this._headers, hk)) continue;
@@ -465,17 +477,22 @@
         continue;
       }
       if (!academic && lowerKey === 'cookie') continue;
+      if (!academic && lowerKey === 'token') token = String(this._headers[hk]);
       if (url.hostname === AUTH_HOST && (lowerKey === 'origin' || lowerKey === 'referer')) continue;
       sendHeaders[hk] = this._headers[hk];
     }
 
     function dispatch() {
       if (self._aborted) return;
+      var jar;
       if (!academic) {
-        if (url.pathname.indexOf('/check/login.do') >= 0) {
-          delete bksxkCookies.JSESSIONID;
-        }
-        var cookieHeader = serializeBksxkCookies();
+        var session = !login && token && sessions.get(token);
+        jar = login ? Object.assign({}, bksxkCookies) :
+          session ? session.cookies : bksxkCookies;
+        if (refreshRoute && bksxkCookies.route) jar.route = bksxkCookies.route;
+        var cookieHeader = Object.keys(jar).map(function (k) {
+          return k + '=' + jar[k];
+        }).join('; ');
         if (cookieHeader) sendHeaders.Cookie = cookieHeader;
         else delete sendHeaders.Cookie;
       } else if (url.hostname === AUTH_HOST) {
@@ -507,16 +524,18 @@
         self.status = resp.status;
         self.statusText = resp.statusText || '';
         self.responseURL = resp.finalUrl || self._url;
-        self._responseHeaders = resp.responseHeaders || '';
+        self._responseHeaders = (resp.responseHeaders || '').split(/\r?\n/)
+          .filter(function (line) {
+            return !/^(set-cookie|set-cookie2|x-bksxk-final-url):/i.test(line);
+          }).join('\r\n');
         if (academic) {
           // Dio does not retain XHR.responseURL. Supply a bridge-owned header
           // so it can distinguish the official login/MFA page from a jwapp app.
-          self._responseHeaders = self._responseHeaders.split(/\r?\n/)
-            .filter(function (line) {
-              return !/^(set-cookie|set-cookie2|x-bksxk-final-url):/i.test(line);
-            }).join('\r\n') + '\r\nx-bksxk-final-url: ' + resp.finalUrl + '\r\n';
+          self._responseHeaders += '\r\nx-bksxk-final-url: ' + resp.finalUrl + '\r\n';
           } else {
-            mergeBksxkSetCookies(resp.responseHeaders || '');
+            mergeBksxkSetCookies(jar, resp.responseHeaders || '');
+            if (login) rememberLogin(resp, jar);
+            if (url.pathname === '/xsxkapp/sys/xsxkapp/student/logout.do') sessions.delete(token);
             if (url.pathname.indexOf('/publicinfo/sysparam.do') >= 0) {
               var ts = parseInitTsFromBody(resp.responseText || '');
               if (ts > bksxkHighestInitTs) {

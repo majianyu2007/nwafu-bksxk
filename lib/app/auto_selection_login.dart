@@ -113,6 +113,10 @@ class AutoSelectionLogin extends StateNotifier<AutoSelectionLoginState> {
   Future<bool> ensure({bool force = false}) async {
     final id = candidate;
     if (id == null || _busy || state.running) return false;
+    if (needsSelectionBridgeUpdate &&
+        _ref.read(storageProvider).origin() == Env.defaultOrigin) {
+      return false;
+    }
     if (!force && _autoUsed) return false;
     if (_loginInFlight(id)) return false;
     _busy = true;

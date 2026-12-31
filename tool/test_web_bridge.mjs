@@ -62,9 +62,9 @@ sandbox.unsafeWindow = sandbox.window;
 vm.runInNewContext(source, sandbox);
 
 assert.equal(sandbox.window.__bksxkBridgeReady, true);
-assert.equal(sandbox.window.__bksxkBridgeVersion, '1.5.2');
+assert.equal(sandbox.window.__bksxkBridgeVersion, '1.5.3');
 assert.equal(sandbox.window.__bksxkCasLoginBridgeReady, true);
-assert.equal(attrs['data-bksxk-bridge-version'], '1.5.2');
+assert.equal(attrs['data-bksxk-bridge-version'], '1.5.3');
 assert.equal(attrs['data-bksxk-cas-login-bridge-ready'], 'true');
 assert.equal(sandbox.window.XMLHttpRequest.DONE, 4);
 assert.equal(new sandbox.window.XMLHttpRequest().DONE, 4);
@@ -427,4 +427,45 @@ mockResponse = () => ({
   }
 }
 
-console.log('All 15 web bridge tests passed.');
+// 16. A real profile needs the login's _WEU, not just token + JSESSIONID.
+{
+  const base = 'https://bksxk.nwafu.edu.cn/xsxkapp/sys/xsxkapp/student/';
+  const login = async (number, token, binary) => {
+    const text = JSON.stringify({code: '1', data: {number, token}});
+    mockResponse = d => ({
+      status: 200, finalUrl: d.url,
+      response: binary ? new TextEncoder().encode(text).buffer : text,
+      responseHeaders: `Set-Cookie: JSESSIONID=s${token}; HttpOnly\r\n` +
+        `Set-Cookie: _WEU=w${token}==; Secure; HttpOnly\r\nSet-Cookie: other=ignored`,
+    });
+    const {xhr} = await send('GET', base + 'check/login.do');
+    assert.equal(xhr.getResponseHeader('Set-Cookie'), null);
+    assert.doesNotMatch(calls.at(-1).headers.Cookie, /JSESSIONID|_WEU/);
+  };
+  await login('first', 'A', true);
+  await login('second', 'B', false);
+  mockResponse = d => ({status: 200, finalUrl: d.url, responseHeaders: ''});
+  const request = async (token, path = 'first.do') => {
+    await send('GET', base + path, null, {Token: token, Cookie: 'other=forged'});
+    return calls.at(-1).headers.Cookie;
+  };
+  assert.match(await request('A'), /^route=[^;]+; JSESSIONID=sA; _WEU=wA==$/);
+  assert.match(await request('B', 'second.do'), /JSESSIONID=sB; _WEU=wB==$/);
+  assert.doesNotMatch(await request('unknown'), /JSESSIONID|_WEU/);
+  await login('first', 'C', true);
+  assert.doesNotMatch(await request('A'), /JSESSIONID|_WEU/);
+  assert.match(await request('C'), /_WEU=wC==/);
+  await request('C', 'logout.do');
+  assert.doesNotMatch(await request('C'), /JSESSIONID|_WEU/);
+  assert.match(await request('B', 'second.do'), /_WEU=wB==/);
+  assert.equal((await send('GET', base.replace('https:', 'http:') + 'first.do')).ok, false);
+}
+
+// 17. Searching the portal is read-only; permission does not include writes.
+{
+  const url = 'https://newehall.nwafu.edu.cn/jsonp/ywtb/searchAppAndService?searchKey=plan';
+  assert.equal((await send('GET', url)).ok, true);
+  assert.equal((await send('POST', url)).ok, false);
+}
+
+console.log('All 17 web bridge tests passed.');

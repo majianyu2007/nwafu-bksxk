@@ -10,6 +10,8 @@ import '../app/auto_selection_login.dart';
 import '../app/monitor_providers.dart';
 import '../app/edu_providers.dart';
 import '../app/providers.dart';
+import '../core/constants.dart' show Env;
+import '../core/web_env.dart';
 import '../data/background.dart';
 import '../data/models.dart';
 import '../data/notifications.dart';
@@ -613,6 +615,28 @@ class _SelectionSignIn extends ConsumerWidget {
     final auto = ref.watch(autoSelectionLoginProvider);
     final edu = ref.watch(eduSessionProvider).account;
     final unified = edu != null && !edu.usePasskey;
+    if (needsSelectionBridgeUpdate &&
+        ref.watch(storageProvider).origin() == Env.defaultOrigin) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('选课需要更新桥接脚本', style: theme.textTheme.titleLarge),
+              const SizedBox(height: 12),
+              const Text('旧脚本无法保留选课会话。请更新到 v$kRecommendedWebBridgeVersion 或更新版本，然后刷新本页。',
+                  textAlign: TextAlign.center),
+              const SizedBox(height: 16),
+              const FilledButton(
+                onPressed: openWebBridgeInstaller,
+                child: Text('更新桥接脚本'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     void retry() =>
         ref.read(autoSelectionLoginProvider.notifier).ensure(force: true);
     if (auto.running) {
