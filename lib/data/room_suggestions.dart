@@ -30,6 +30,8 @@ final _roomTailRe = RegExp(r'[A-Za-z]?\d.*$');
 /// The day's blocks, by period.
 class RoomBlock {
   const RoomBlock(this.label, this.from, this.to);
+  RoomBlock.periods(int start, int end)
+    : this(start == end ? '$start 节' : '$start-$end 节', start, end);
   final String label;
   final int from;
   final int to;
@@ -100,10 +102,10 @@ class RoomDirectory {
 
 /// Computes how many consecutive blocks starting at [startBlock] a room is
 /// continuously free for (returns `(count, lastBlock)`).
-({int count, RoomBlock? lastBlock}) consecutiveFreeRun(
-  String roomName,
+({int count, RoomBlock? lastBlock}) consecutiveFreeRun<T>(
+  T room,
   RoomBlock startBlock,
-  Map<RoomBlock, Set<String>> freeNamesByBlock,
+  Map<RoomBlock, Set<T>> freeByBlock,
 ) {
   final idx = kRoomBlocks.indexOf(startBlock);
   if (idx < 0) return (count: 0, lastBlock: null);
@@ -111,7 +113,7 @@ class RoomDirectory {
   RoomBlock? last;
   for (var i = idx; i < kRoomBlocks.length; i++) {
     final b = kRoomBlocks[i];
-    if (freeNamesByBlock[b]?.contains(roomName) == true) {
+    if (freeByBlock[b]?.contains(room) == true) {
       count++;
       last = b;
     } else {
@@ -334,21 +336,21 @@ List<RankedRoom> _rank(
       anchorBuilding ??
       (anchorRoom == null ? null : dir.buildingOf(anchorRoom));
   if (anchorRoom == null && building == null) return const [];
-  final byName = <String, (FreeRoom, List<RoomBlock>)>{};
+  final byId = <RoomId, (FreeRoom, List<RoomBlock>)>{};
   for (final b in stretch) {
     for (final r in free[b]!) {
       final isAnchor = r.name == anchorRoom;
       if (!isAnchor && (building == null || r.building != building)) continue;
       if (!isAnchor && !isStudyRoom(r)) continue;
-      final entry = byName[r.name];
+      final entry = byId[r.id];
       if (entry == null) {
-        byName[r.name] = (r, [b]);
+        byId[r.id] = (r, [b]);
       } else {
         entry.$2.add(b);
       }
     }
   }
-  final near = [for (final e in byName.values) RankedRoom(e.$1, e.$2)];
+  final near = [for (final e in byId.values) RankedRoom(e.$1, e.$2)];
 
   // 40–150 seats is an ordinary classroom; very small or huge rooms last.
   int size(FreeRoom r) {

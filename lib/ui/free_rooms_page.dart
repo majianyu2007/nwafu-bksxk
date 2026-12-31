@@ -1,9 +1,8 @@
 /// 空教室: the school's 空闲教室查询, organised around the student's day.
 ///
-/// Top: 给你挑的, rooms for the free stretches between, before and after
-/// today's classes ([suggestRooms]). Below: every free room of the day,
-/// grouped by building, each with a strip showing which blocks it is free in
-/// (like the official 教室查询's time tabs), filterable by time and name.
+/// The five-block overview supports intersections and timetable suggestions.
+/// A single period or custom range uses the school's exact start/end fields:
+/// absence from a larger block tells us nothing about a shorter interval.
 library;
 
 import 'package:flutter/material.dart';
@@ -11,7 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../app/edu_providers.dart';
-import '../core/errors.dart';
+import '../app/room_providers.dart';
 import '../data/academic_calendar.dart' show schoolDate;
 import '../data/edu_models.dart';
 import '../data/room_suggestions.dart';
@@ -20,12 +19,6 @@ import 'edu_login_page.dart';
 import 'layout.dart';
 import 'widgets.dart';
 import 'widgets/glass.dart';
-
-/// Results per (account, day, block), kept for the app session: the school
-/// answers each query in ~4 s with every room, and free rooms do not change
-/// within minutes.
-final _cache = <String, ({DateTime at, Future<List<FreeRoom>> rooms})>{};
-const _cacheFor = Duration(minutes: 15);
 
 class FreeRoomsPage extends ConsumerStatefulWidget {
   const FreeRoomsPage({super.key});
@@ -39,32 +32,26 @@ class _FreeRoomsPageState extends ConsumerState<FreeRoomsPage> {
 
   /// Blocks a room must be free in to be listed (empty = any).
   final _need = <RoomBlock>{};
+  RoomBlock? _exact;
   String? _building;
+  String? _campus;
   bool _studyOnly = true;
   bool _longStreakOnly = false;
   final _search = TextEditingController();
-  final _rooms = <RoomBlock, List<FreeRoom>>{};
-  final _errors = <RoomBlock, AppError>{};
-  final _loading = <RoomBlock>{};
   final _open = <String>{};
-  int _request = 0;
+  RoomQuery get _query => (date: _date, exact: _exact);
 
-  // Derived indexes rebuilt only when `_rooms` changes instead of per build.
-  Map<String, FreeRoom> _allRooms = const {};
-  Map<String, Set<RoomBlock>> _freeBlocksByRoom = const {};
-  Map<RoomBlock, Set<String>> _freeNamesByBlock = const {};
-  List<String> _studyBuildings = const [];
-  List<String> _allBuildings = const [];
+  Map<RoomBlock, List<FreeRoom>> _rooms = const {};
+  final _allRooms = <RoomId, FreeRoom>{};
+  final _freeBlocksByRoom = <RoomId, Set<RoomBlock>>{};
+  final _freeIdsByBlock = <RoomBlock, Set<RoomId>>{};
+  final _campuses = <String>{};
+  RoomDirectory? _directory;
 
   @override
   void initState() {
     super.initState();
     _date = schoolDate(ref.read(clockProvider).value ?? DateTime.now());
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && ref.read(eduSessionProvider).signedIn) {
-        _load();
-      }
-    });
   }
 
   @override
@@ -73,122 +60,82 @@ class _FreeRoomsPageState extends ConsumerState<FreeRoomsPage> {
     super.dispose();
   }
 
-  void _rebuildIndexes() {
-    final all = <String, FreeRoom>{};
-    final freeBlocks = <String, Set<RoomBlock>>{};
-    final freeNames = <RoomBlock, Set<String>>{};
-    final studyBuildings = <String>{};
-    final allBuildings = <String>{};
-    for (final entry in _rooms.entries) {
-      final names = freeNames[entry.key] = <String>{};
+  void _index(Map<RoomBlock, List<FreeRoom>> rooms) {
+    if (identical(_rooms, rooms)) return;
+    _rooms = rooms;
+    _directory = null;
+    _allRooms.clear();
+    _freeBlocksByRoom.clear();
+    _freeIdsByBlock.clear();
+    _campuses.clear();
+    for (final entry in rooms.entries) {
+      final ids = _freeIdsByBlock[entry.key] = <RoomId>{};
       for (final r in entry.value) {
-        all.putIfAbsent(r.name, () => r);
-        names.add(r.name);
-        (freeBlocks[r.name] ??= <RoomBlock>{}).add(entry.key);
-        if (r.building.isNotEmpty) {
-          allBuildings.add(r.building);
-          if (isStudyRoom(r)) studyBuildings.add(r.building);
-        }
+        final id = r.id;
+        _allRooms[id] = r;
+        ids.add(id);
+        (_freeBlocksByRoom[id] ??= <RoomBlock>{}).add(entry.key);
+        if (r.campus.isNotEmpty) _campuses.add(r.campus);
       }
     }
-    _allRooms = all;
-    _freeBlocksByRoom = freeBlocks;
-    _freeNamesByBlock = freeNames;
-    _studyBuildings = studyBuildings.toList()..sort();
-    _allBuildings = allBuildings.toList()..sort();
   }
 
-  Set<RoomBlock> _blocksOf(String name) =>
-      _freeBlocksByRoom[name] ?? const <RoomBlock>{};
+  Set<RoomBlock> _blocksOf(FreeRoom room) =>
+      _freeBlocksByRoom[room.id] ?? const {};
 
   Future<void> _login() async {
+    final previous = ref.read(eduSessionProvider).account?.username;
     final ok = await pushEduLogin(context);
-    if (ok == true && mounted) await _load(force: true);
+    if (ok == true && mounted &&
+        previous == ref.read(eduSessionProvider).account?.username) {
+      ref.invalidate(roomQueriesProvider);
+    }
   }
 
-  String _key(RoomBlock b) {
-    final account = ref.read(eduSessionProvider).account?.username ?? '';
-    return '$account|${_date.toIso8601String()}|${b.from}-${b.to}';
-  }
-
-  /// Queries every block of [_date] at once; each fills in as it arrives.
-  Future<void> _load({bool force = false}) async {
-    if (!ref.read(eduSessionProvider).signedIn) return;
-    final request = ++_request;
+  void _choose(RoomBlock? exact) {
+    if (exact == _exact) return;
     setState(() {
-      _rooms.clear();
-      _errors.clear();
-      _rebuildIndexes();
-      _loading
-        ..clear()
-        ..addAll(kRoomBlocks);
+      _exact = exact;
+      _longStreakOnly = false;
+      _need.clear();
     });
-    final ehall = ref.read(eduClientProvider).ehall;
-    await Future.wait([
-      for (final b in kRoomBlocks)
-        () async {
-          final key = _key(b);
-          final hit = _cache[key];
-          final fresh =
-              !force &&
-              hit != null &&
-              DateTime.now().difference(hit.at) < _cacheFor;
-          final future = fresh
-              ? hit.rooms
-              : ehall.freeRooms(_date, b.from, b.to);
-          if (!fresh) _cache[key] = (at: DateTime.now(), rooms: future);
-          try {
-            final rooms = await future;
-            if (!mounted || request != _request) return;
-            setState(() {
-              _rooms[b] = rooms;
-              _rebuildIndexes();
-            });
-          } catch (e) {
-            if (_cache[key]?.rooms == future) _cache.remove(key);
-            if (!mounted || request != _request) return;
-            setState(
-              () => _errors[b] = e is AppError
-                  ? e
-                  : AppError(AppErrorKind.unknown, message: '查询失败'),
-            );
-          } finally {
-            if (mounted && request == _request) {
-              setState(() => _loading.remove(b));
-            }
-          }
-        }(),
-    ]);
+  }
+
+  Future<void> _chooseRange(int first) async {
+    final range = await showModalBottomSheet<RoomBlock>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      isScrollControlled: true,
+      builder: (_) => _RangePicker(
+        initial: _exact ?? RoomBlock.periods(first, first),
+        timeOf: (block) => _stretchTime([block]),
+      ),
+    );
+    if (mounted && range != null) _choose(range);
   }
 
   @override
   Widget build(BuildContext context) {
-    ref.listen<String?>(
-      eduSessionProvider.select((s) => s.signedIn ? s.account?.username : null),
-      (prev, next) {
-        if (prev != next) {
-          _cache.clear();
-          if (next != null) _load(force: true);
-        }
-      },
-    );
     final signedIn = ref.watch(eduSessionProvider.select((s) => s.signedIn));
+    final result = signedIn ? ref.watch(roomSearchProvider(_query)) : null;
+    _index(result?.rooms ?? const {});
     final timetable = ref.watch(timetableProvider.select((s) => s.data));
     final now = ref.watch(clockProvider).value ?? DateTime.now();
     final today = schoolDate(now);
     final width = MediaQuery.sizeOf(context).width;
     final gutter = ((width - kReadableMaxWidth) / 2).clamp(12.0, 1e9);
 
-    final suggestions = timetable == null
-        ? const <RoomSuggestion>[]
-        : suggestRooms(
-            timetable: timetable,
-            date: _date,
-            classes: timetable.classesOn(_date),
-            free: _rooms,
-            now: now,
-            home: homeBuilding(timetable, _rooms),
-          );
+    final cst = now.toUtc().add(const Duration(hours: 8));
+    final minutes = cst.hour * 60 + cst.minute;
+    final next = _date == today
+        ? BellSeason.of(_date).table.where((p) => minutes < p.end).firstOrNull
+        : null;
+    final first = next?.index ?? 1;
+    final anchor = kRoomBlocks.firstWhere(
+      (b) => _need.isNotEmpty ? _need.contains(b) : b.to >= first,
+    );
+    Future<void> refresh() => ref.read(roomSearchProvider(_query).notifier).refresh();
 
     return AuroraBackground(
       child: Scaffold(
@@ -196,8 +143,16 @@ class _FreeRoomsPageState extends ConsumerState<FreeRoomsPage> {
         appBar: AppBar(
           title: const Text('空教室'),
           backgroundColor: Colors.transparent,
+          actions: [
+            if (result != null)
+              IconButton(
+                tooltip: '刷新空教室',
+                onPressed: result.loading.isEmpty ? refresh : null,
+                icon: const Icon(Icons.refresh),
+              ),
+          ],
         ),
-        body: !signedIn
+        body: result == null
             ? Center(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -215,22 +170,85 @@ class _FreeRoomsPageState extends ConsumerState<FreeRoomsPage> {
                 ),
               )
             : RefreshIndicator(
-                onRefresh: () => _load(force: true),
+                onRefresh: refresh,
                 child: ListView(
+                  physics: const AlwaysScrollableScrollPhysics(),
                   padding: EdgeInsets.fromLTRB(gutter, 4, gutter, 32),
                   children: [
                     _DayStrip(
                       today: today,
                       selected: _date,
-                      onSelected: (d) {
-                        setState(() => _date = d);
-                        _load();
-                      },
+                      onSelected: (d) => setState(() => _date = d),
                     ),
-                    const SizedBox(height: 14),
-                    if (timetable != null)
-                      ..._suggestionSection(context, suggestions, _blocksOf),
-                    ..._browse(context, timetable, now),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('按时段'),
+                          selected: _exact == null,
+                          onSelected: (_) => _choose(null),
+                        ),
+                        ChoiceChip(
+                          label: const Text('单节'),
+                          selected: _exact != null && _exact!.from == _exact!.to,
+                          onSelected: (v) {
+                            if (v) _choose(RoomBlock.periods(first, first));
+                          },
+                        ),
+                        ChoiceChip(
+                          label: const Text('连续节次'),
+                          selected: _exact != null && _exact!.from != _exact!.to,
+                          onSelected: (_) => _chooseRange(first),
+                        ),
+                        if (next != null)
+                          TextButton.icon(
+                            icon: const Icon(Icons.schedule, size: 18),
+                            label: Text(
+                              '${minutes < next.start ? '下一节' : '当前'} · 第 $first 节',
+                            ),
+                            onPressed: () => _choose(RoomBlock.periods(first, first)),
+                          ),
+                      ],
+                    ),
+                    if (_exact == null)
+                      _TimeFilter(
+                        need: _need,
+                        result: result,
+                        timeOf: (b) => _stretchTime([b]),
+                        onChanged: (b) => setState(() {
+                          if (!_need.remove(b)) _need.add(b);
+                          _longStreakOnly = false;
+                        }),
+                      )
+                    else if (_exact!.from == _exact!.to)
+                      Wrap(
+                        spacing: 6,
+                        children: [
+                          for (var i = 1; i <= 11; i++)
+                            ChoiceChip(
+                              label: Text('$i 节'),
+                              showCheckmark: false,
+                              selected: _exact!.from == i,
+                              onSelected: (_) => _choose(RoomBlock.periods(i, i)),
+                            ),
+                        ],
+                      ),
+                    if (_exact case final b?)
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 12,
+                        children: [
+                          Text('第 ${b.label} · ${_stretchTime([b])}'),
+                          TextButton(
+                            onPressed: () => _chooseRange(first),
+                            child: const Text('调整起止节次'),
+                          ),
+                        ],
+                      ),
+                    ..._status(result),
+                    ..._browse(context, result, anchor, timetable, now),
                   ],
                 ),
               ),
@@ -238,37 +256,59 @@ class _FreeRoomsPageState extends ConsumerState<FreeRoomsPage> {
     );
   }
 
-  // ---------------------------------------------------------------------------
-  // 给你挑的
-  // ---------------------------------------------------------------------------
-
-  List<Widget> _suggestionSection(
-    BuildContext context,
-    List<RoomSuggestion> suggestions,
-    Set<RoomBlock> Function(String) freeBlocks,
-  ) {
-    final theme = Theme.of(context);
-    if (suggestions.isEmpty) {
-      if (_loading.isNotEmpty) {
-        return const [
-          _SectionTitle('给你挑的'),
-          Padding(
-            padding: EdgeInsets.fromLTRB(4, 8, 4, 20),
-            child: LinearProgressIndicator(),
-          ),
-        ];
-      }
-      return [
-        const _SectionTitle('给你挑的'),
+  List<Widget> _status(RoomResults result) {
+    final errors = result.errors;
+    final loading = result.loading.isNotEmpty;
+    return [
+      if (_exact == null)
         Padding(
-          padding: const EdgeInsets.fromLTRB(4, 0, 4, 18),
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
           child: Text(
-            '这天课排得满，没有能去自习的空档。下面可以按时间段找。',
-            style: theme.textTheme.bodyMedium,
+            '已查 ${_rooms.length}/5 个时段 · ${_need.isEmpty ? '多选可找全程空闲的教室' : '所选时段须全部空闲'}',
+            style: Theme.of(context).textTheme.bodySmall,
           ),
         ),
-      ];
-    }
+      if (loading)
+        const Padding(
+          padding: EdgeInsets.only(bottom: 8),
+          child: LinearProgressIndicator(semanticsLabel: '正在查询空教室'),
+        ),
+      if (errors.isNotEmpty)
+        NoticeStrip(
+          margin: const EdgeInsets.only(bottom: 8),
+          icon: Icons.warning_amber_outlined,
+          error: true,
+          text: [
+            '${errors.keys.map((b) => b.label).join('、')} 未查到：'
+                '${errors.values.last.message}',
+            ?errors.values.last.hint,
+          ].join('\n'),
+          action: TextButton(
+            onPressed: loading
+                ? null
+                : result.needsLogin
+                ? _login
+                : () => ref.read(roomSearchProvider(_query).notifier)
+                    .refresh(failedOnly: true),
+            child: Text(result.needsLogin ? '重新登录' : '重试未查到的时段'),
+          ),
+        ),
+    ];
+  }
+
+  List<Widget> _suggestionSection(TermTimetable timetable, DateTime now) {
+    final directory = _directory ??= RoomDirectory(_rooms.values);
+    final suggestions = suggestRooms(
+      timetable: timetable,
+      date: _date,
+      classes: timetable.classesOn(_date),
+      free: _rooms,
+      now: now,
+      directory: directory,
+      home: homeBuilding(timetable, _rooms, directory: directory),
+    );
+    suggestions.removeWhere((s) => s.rooms.isEmpty && s.building == null);
+    if (suggestions.isEmpty) return const [];
     return [
       const _SectionTitle('给你挑的'),
       for (final s in suggestions)
@@ -277,7 +317,7 @@ class _FreeRoomsPageState extends ConsumerState<FreeRoomsPage> {
           child: _SuggestionCard(
             suggestion: s,
             time: _stretchTime(s.blocks),
-            freeBlocks: freeBlocks,
+            freeBlocks: _blocksOf,
             onRoom: _showRoomDay,
           ),
         ),
@@ -302,85 +342,68 @@ class _FreeRoomsPageState extends ConsumerState<FreeRoomsPage> {
 
   List<Widget> _browse(
     BuildContext context,
+    RoomResults result,
+    RoomBlock anchor,
     TermTimetable? timetable,
     DateTime now,
   ) {
     final theme = Theme.of(context);
-    final loaded = _rooms.isNotEmpty;
-    final buildings = _studyOnly ? _studyBuildings : _allBuildings;
-    final activeBuilding =
-        _building != null && buildings.contains(_building) ? _building : null;
-    final anchorBlock = () {
-      if (_need.isNotEmpty) {
-        return kRoomBlocks.firstWhere((b) => _need.contains(b));
-      }
-      if (timetable != null && _date == schoolDate(now)) {
-        final cst = now.toUtc().add(const Duration(hours: 8));
-        return currentOrNextBlock(
-              cst.hour * 60 + cst.minute,
-              (p) => timetable.period(p, on: _date)?.end,
-            ) ??
-            kRoomBlocks.first;
-      }
-      return kRoomBlocks.first;
-    }();
     final q = _search.text.trim().toUpperCase();
-    final shown =
-        _allRooms.values
-            .where((r) => !_studyOnly || isStudyRoom(r))
-            .where((r) => activeBuilding == null || r.building == activeBuilding)
-            .where((r) => q.isEmpty || r.name.toUpperCase().contains(q))
-            .where((r) => _blocksOf(r.name).containsAll(_need))
-            .where(
-              (r) =>
-                  !_longStreakOnly ||
-                  consecutiveFreeRun(
-                        r.name,
-                        anchorBlock,
-                        _freeNamesByBlock,
-                      ).count >=
-                      2,
-            )
-            .toList()
-          ..sort((a, b) {
-            final f = _blocksOf(b.name).length.compareTo(_blocksOf(a.name).length);
-            return f != 0 ? f : a.name.compareTo(b.name);
-          });
+    final buildings = <String>{};
     final groups = <String, List<FreeRoom>>{};
-    for (final r in shown) {
-      (groups[r.building.isEmpty ? '其他' : r.building] ??= []).add(r);
+    final until = <RoomId, String>{};
+    final overview = _exact == null;
+    final showStreak = overview && (_longStreakOnly || _need.isNotEmpty);
+    var count = 0;
+    for (final room in _allRooms.values) {
+      if (_studyOnly && !isStudyRoom(room)) continue;
+      if (_campus != null && room.campus != _campus) continue;
+      if (room.building.isNotEmpty) buildings.add(room.building);
+      if (_building != null && room.building != _building) continue;
+      if (q.isNotEmpty &&
+          !room.name.toUpperCase().contains(q) &&
+          !room.building.toUpperCase().contains(q)) {
+        continue;
+      }
+      if (_need.isNotEmpty && !_blocksOf(room).containsAll(_need)) continue;
+      if (showStreak) {
+        final run = consecutiveFreeRun(room.id, anchor, _freeIdsByBlock);
+        if (_longStreakOnly && run.count < 2) continue;
+        if (run.lastBlock case final last?) {
+          until[room.id] = _hm(BellSeason.of(_date).table[last.to - 1].end);
+        }
+      }
+      final building = room.building.isEmpty ? '其他' : room.building;
+      (groups[building] ??= []).add(room);
+      count++;
     }
-    final authError = _errors.values.any(
-      (e) =>
-          e.kind == AppErrorKind.sessionExpired ||
-          e.kind == AppErrorKind.account,
-    );
-
+    Widget group(String building, List<FreeRoom> rooms) {
+      final open = _open.contains(building) || q.isNotEmpty ||
+          _building != null || groups.length == 1;
+      if (open) {
+        rooms.sort((a, b) {
+          final c = _blocksOf(b).length.compareTo(_blocksOf(a).length);
+          return c == 0 ? a.name.compareTo(b.name) : c;
+        });
+      }
+      return _BuildingGroup(
+        building: building,
+        rooms: rooms,
+        open: open,
+        onToggle: () => setState(() {
+          if (!_open.remove(building)) _open.add(building);
+        }),
+        freeBlocks: overview ? _blocksOf : null,
+        until: until,
+        onRoom: _showRoomDay,
+      );
+    }
+    final loading = result.loading.isNotEmpty;
+    final uncertain = result.errors.isNotEmpty || loading;
+    final filtered = _need.isNotEmpty || q.isNotEmpty ||
+        _building != null || _campus != null || _longStreakOnly;
     return [
-      Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 8,
-        runSpacing: 2,
-        children: [
-          const _SectionTitle('全部空教室'),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8, left: 4, right: 4),
-            child: Text(
-              '右侧五格 = 1-2 至 9-11 节，绿色为空',
-              style: theme.textTheme.bodySmall,
-            ),
-          ),
-        ],
-      ),
-      _TimeFilter(
-        need: _need,
-        loading: _loading,
-        timeOf: (b) => _stretchTime([b]),
-        onChanged: (b) =>
-            setState(() => _need.contains(b) ? _need.remove(b) : _need.add(b)),
-      ),
-      const SizedBox(height: 10),
+      const SizedBox(height: 8),
       Row(
         children: [
           Expanded(
@@ -406,125 +429,81 @@ class _FreeRoomsPageState extends ConsumerState<FreeRoomsPage> {
           ),
           const SizedBox(width: 8),
           _BuildingButton(
-            buildings: buildings,
-            selected: activeBuilding,
+            buildings: buildings.toList()..sort(),
+            selected: _building,
             onSelected: (b) => setState(() => _building = b),
           ),
         ],
       ),
-      Padding(
-        padding: const EdgeInsets.fromLTRB(4, 6, 4, 6),
-        child: Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          alignment: WrapAlignment.spaceBetween,
-          children: [
-            Text(
-              !loaded
-                  ? '正在查询…'
-                  : _need.isEmpty
-                  ? '${shown.length} 间这天有空'
-                  : '${shown.length} 间在所选时段都空着',
+      Wrap(
+        spacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          FilterChip(
+            label: const Text('只看普通教室'),
+            selected: _studyOnly,
+            onSelected: (v) => setState(() => _studyOnly = v),
+          ),
+          if (overview && (anchor != kRoomBlocks.last || _longStreakOnly))
+            FilterChip(
+              label: Text('${anchor.label}起连空两时段'),
+              selected: _longStreakOnly,
+              onSelected: (v) => setState(() => _longStreakOnly = v),
+            ),
+          if (_campuses.length > 1 || _campus != null)
+            for (final c in ({..._campuses, ?_campus}.toList()..sort()))
+              FilterChip(
+                label: Text(c),
+                selected: _campus == c,
+                onSelected: (v) => setState(() {
+                  _campus = v ? c : null;
+                  _building = null;
+                }),
+              ),
+          if (filtered)
+            TextButton(
+              onPressed: () => setState(() {
+                _need.clear();
+                _longStreakOnly = false;
+                _building = null;
+                _campus = null;
+                _search.clear();
+              }),
+              child: const Text('清空筛选'),
+            ),
+        ],
+      ),
+      if (overview && !filtered && timetable != null && _rooms.isNotEmpty)
+        ..._suggestionSection(timetable, now),
+      if (_rooms.isNotEmpty && count > 0) ...[
+        _SectionTitle('${uncertain ? '已查到 ' : ''}$count 间'
+            '${overview && !showStreak ? '这天有空' : '符合所选时段'}'),
+        if (overview)
+          Padding(
+            padding: const EdgeInsets.only(left: 4, bottom: 8),
+            child: Text(
+              '右侧五格依次对应 1–2 至 9–11 节，亮色为已确认空闲',
               style: theme.textTheme.bodySmall,
             ),
-            Wrap(
-              spacing: 6,
-              children: [
-                FilterChip(
-                  label: Text('${anchorBlock.label}起连空≥2节'),
-                  selected: _longStreakOnly,
-                  visualDensity: VisualDensity.compact,
-                  onSelected: (v) => setState(() => _longStreakOnly = v),
-                ),
-                FilterChip(
-                  label: const Text('只看普通教室'),
-                  selected: _studyOnly,
-                  visualDensity: VisualDensity.compact,
-                  onSelected: (v) => setState(() {
-                    _studyOnly = v;
-                    final nextBuildings =
-                        v ? _studyBuildings : _allBuildings;
-                    if (_building != null &&
-                        !nextBuildings.contains(_building)) {
-                      _building = null;
-                    }
-                  }),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-      if (_errors.isNotEmpty && _errors.length < kRoomBlocks.length)
-        NoticeStrip(
-          margin: const EdgeInsets.only(bottom: 8),
-          icon: Icons.warning_amber_outlined,
-          error: true,
-          text: '有 ${_errors.length} 个时段没查到，结果可能不完整。',
-          action: TextButton(
-            onPressed: authError ? _login : () => _load(force: true),
-            child: Text(authError ? '重新登录' : '重试'),
           ),
-        ),
-      if (_errors.length == kRoomBlocks.length)
-        Column(
-          children: [
-            EmptyState(
-              icon: Icons.cloud_off_outlined,
-              title: _errors.values.first.message,
-              subtitle: _errors.values.first.hint ?? '下拉重试',
-            ),
-            if (authError)
-              FilledButton(
-                onPressed: _login,
-                child: const Text('重新登录'),
-              )
-            else
-              OutlinedButton(
-                onPressed: () => _load(force: true),
-                child: const Text('重试'),
-              ),
-          ],
-        )
-      else if (!loaded)
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 24),
-          child: Center(child: CircularProgressIndicator()),
-        )
-      else if (shown.isEmpty)
+        for (final e in groups.entries) group(e.key, e.value),
+      ] else if (!uncertain)
         const EmptyState(
           icon: Icons.search_off_outlined,
           title: '没有符合条件的空教室',
           subtitle: '试试放宽时段、教学楼或「只看普通教室」筛选',
         )
-      else
-        for (final e in groups.entries)
-          _BuildingGroup(
-            building: e.key,
-            rooms: e.value,
-            open:
-                _open.contains(e.key) ||
-                q.isNotEmpty ||
-                activeBuilding != null ||
-                groups.length == 1,
-            onToggle: () => setState(
-              () => _open.contains(e.key)
-                  ? _open.remove(e.key)
-                  : _open.add(e.key),
-            ),
-            freeBlocks: _blocksOf,
-            onRoom: _showRoomDay,
-          ),
+      else if (loading)
+        const Center(child: Text('正在查询空教室…'))
+      else if (_rooms.isNotEmpty)
+        const Text('已查到的时段中暂无匹配，请重试未查到的时段。'),
     ];
   }
 
-  /// One room across the day, like the school's 教室查询: a block where the
-  /// room is missing from the free list is taken (a class or an exam).
-  void _showRoomDay(String name) {
+  void _showRoomDay(FreeRoom room) {
     final theme = Theme.of(context);
-    final room = _allRooms[name];
-    final freeBlocks = _blocksOf(name);
+    final name = room.name;
+    final query = _query;
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -564,34 +543,43 @@ class _FreeRoomsPageState extends ConsumerState<FreeRoomsPage> {
                 Text(
                   [
                     '${_date.month}月${_date.day}日',
-                    if (room != null) ...[
-                      room.campus,
-                      room.building,
-                      if ((room.seats ?? 0) > 0) '${room.seats} 座',
-                    ],
+                    room.campus,
+                    room.building,
+                    if ((room.seats ?? 0) > 0) '${room.seats} 座',
                   ].where((s) => s.isNotEmpty).join(' · '),
                   style: theme.textTheme.bodyMedium,
                 ),
                 const SizedBox(height: 8),
-                for (final b in kRoomBlocks)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    title: Text(b.label),
-                    subtitle: Text(_stretchTime([b])),
-                    trailing: switch (_rooms[b]) {
-                      null => Text(
-                        _errors.containsKey(b) ? '没查到' : '查询中',
-                        style: theme.textTheme.bodySmall,
-                      ),
-                      _ when freeBlocks.contains(b) =>
-                        const StatusPill(label: '空闲', color: Colors.green),
-                      _ => StatusPill(
-                        label: '占用',
-                        color: theme.colorScheme.error,
-                      ),
-                    },
-                  ),
+                Consumer(
+                  builder: (context, ref, _) {
+                    final result = ref.watch(roomSearchProvider(query));
+                    return Column(
+                      children: [
+                        for (final b in result.blocks)
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            dense: true,
+                            title: Text(b.label),
+                            subtitle: Text(_stretchTime([b])),
+                            trailing: switch (result.rooms[b]) {
+                              null => Text(
+                                result.errors.containsKey(b) ? '没查到' : '查询中',
+                              ),
+                              final rows when rows.any((r) => r.id == room.id) =>
+                                const StatusPill(label: '空闲', color: Colors.green),
+                              _ => StatusPill(
+                                label: '非全程空闲',
+                                color: theme.colorScheme.error,
+                              ),
+                            },
+                          ),
+                      ],
+                    );
+                  },
+                ),
+                if (query.exact != null && room.freeTimes.isNotEmpty)
+                  Text('学校标注的空闲时间：${room.freeTimes}'),
+                const Text('仅表示教务系统未排课，实际开放与使用情况以现场为准。'),
               ],
             ),
           ),
@@ -608,6 +596,70 @@ ClassPeriod? _bell(int period, DateTime date) =>
 
 String _hm(int minutes) =>
     '${minutes ~/ 60}:${(minutes % 60).toString().padLeft(2, '0')}';
+
+class _RangePicker extends StatefulWidget {
+  const _RangePicker({required this.initial, required this.timeOf});
+  final RoomBlock initial;
+  final String Function(RoomBlock) timeOf;
+
+  @override
+  State<_RangePicker> createState() => _RangePickerState();
+}
+
+class _RangePickerState extends State<_RangePicker> {
+  late int _from = widget.initial.from;
+  late int _to = widget.initial.to;
+
+  @override
+  Widget build(BuildContext context) {
+    final range = RoomBlock.periods(_from, _to);
+    final theme = Theme.of(context);
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('连续节次', style: theme.textTheme.titleLarge),
+            for (final start in [true, false]) ...[
+              const SizedBox(height: 12),
+              Text(start ? '开始节次' : '结束节次'),
+              Wrap(
+                spacing: 6,
+                children: [
+                  for (var i = 1; i <= 11; i++)
+                    ChoiceChip(
+                      label: Text('$i 节'),
+                      showCheckmark: false,
+                      selected: i == (start ? _from : _to),
+                      onSelected: !start && i < _from
+                          ? null
+                          : (_) => setState(() {
+                              if (start) {
+                                _from = i;
+                                if (_to < i) _to = i;
+                              } else {
+                                _to = i;
+                              }
+                            }),
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 12),
+            Text('第 ${range.label} · ${widget.timeOf(range)}'),
+            const SizedBox(height: 12),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, range),
+              child: const Text('查全程空闲的教室'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 class _SectionTitle extends StatelessWidget {
   const _SectionTitle(this.text);
@@ -738,11 +790,13 @@ class _RoomRow extends StatelessWidget {
     required this.free,
     required this.onTap,
     this.highlight = const {},
+    this.until,
     this.star = false,
     this.showBuilding = true,
   });
   final FreeRoom room;
-  final Set<RoomBlock> free;
+  final Set<RoomBlock>? free;
+  final String? until;
   final Set<RoomBlock> highlight;
   final VoidCallback onTap;
   final bool star;
@@ -753,7 +807,9 @@ class _RoomRow extends StatelessWidget {
     final theme = Theme.of(context);
     final sub = [
       if (showBuilding) room.building,
+      room.campus,
       if ((room.seats ?? 0) > 0) '${room.seats} 座',
+      if (until != null) '可用至 $until',
     ].where((s) => s.isNotEmpty).join(' · ');
     return InkWell(
       borderRadius: BorderRadius.circular(10),
@@ -796,8 +852,13 @@ class _RoomRow extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(width: 8),
-            _FreeStrip(free: free, highlight: highlight),
+            if (free case final blocks?) ...[
+              const SizedBox(width: 8),
+              Tooltip(
+                message: '已确认空闲：${kRoomBlocks.where(blocks.contains).map((b) => b.label).join('、')}',
+                child: _FreeStrip(free: blocks, highlight: highlight),
+              ),
+            ],
           ],
         ),
       ),
@@ -814,8 +875,8 @@ class _SuggestionCard extends StatefulWidget {
   });
   final RoomSuggestion suggestion;
   final String time;
-  final Set<RoomBlock> Function(String) freeBlocks;
-  final ValueChanged<String> onRoom;
+  final Set<RoomBlock> Function(FreeRoom) freeBlocks;
+  final ValueChanged<FreeRoom> onRoom;
 
   @override
   State<_SuggestionCard> createState() => _SuggestionCardState();
@@ -906,11 +967,11 @@ class _SuggestionCardState extends State<_SuggestionCard> {
             for (final r in rooms)
               _RoomRow(
                 room: r.room,
-                free: widget.freeBlocks(r.room.name),
+                free: widget.freeBlocks(r.room),
                 highlight: highlight,
                 star: r.room == s.sameRoom,
                 showBuilding: false,
-                onTap: () => widget.onRoom(r.room.name),
+                onTap: () => widget.onRoom(r.room),
               ),
           ],
           if (s.rooms.length > 3)
@@ -986,12 +1047,12 @@ class _ClassPlace extends StatelessWidget {
 class _TimeFilter extends StatelessWidget {
   const _TimeFilter({
     required this.need,
-    required this.loading,
+    required this.result,
     required this.timeOf,
     required this.onChanged,
   });
   final Set<RoomBlock> need;
-  final Set<RoomBlock> loading;
+  final RoomResults result;
   final String Function(RoomBlock) timeOf;
   final ValueChanged<RoomBlock> onChanged;
 
@@ -1016,24 +1077,42 @@ class _TimeFilter extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     child: Column(
                       children: [
-                        Text(
-                          b.label.replaceAll(' 节', ''),
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            color: loading.contains(b)
-                                ? Theme.of(context).disabledColor
-                                : need.contains(b)
-                                ? scheme.onPrimaryContainer
-                                : null,
+                        Semantics(
+                          selected: need.contains(b),
+                          button: true,
+                          child: FittedBox(
+                            child: Text(
+                              b.label.replaceAll(' 节', ''),
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: need.contains(b)
+                                    ? scheme.onPrimaryContainer
+                                    : null,
+                              ),
+                            ),
                           ),
                         ),
                         FittedBox(
                           child: Text(
                             timeOf(b).split('–').first,
                             style: TextStyle(
-                              fontSize: 10.5,
+                              fontSize: 12,
                               color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                        FittedBox(
+                          child: Text(
+                            result.errors.containsKey(b)
+                                ? '未查到'
+                                : result.loading.contains(b)
+                                ? '查询中'
+                                : '${result.rooms[b]!.length} 间',
+                            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                              color: result.errors.containsKey(b)
+                                  ? scheme.error
+                                  : scheme.onSurfaceVariant,
                             ),
                           ),
                         ),
@@ -1090,14 +1169,16 @@ class _BuildingGroup extends StatelessWidget {
     required this.open,
     required this.onToggle,
     required this.freeBlocks,
+    required this.until,
     required this.onRoom,
   });
   final String building;
   final List<FreeRoom> rooms;
   final bool open;
   final VoidCallback onToggle;
-  final Set<RoomBlock> Function(String) freeBlocks;
-  final ValueChanged<String> onRoom;
+  final Set<RoomBlock> Function(FreeRoom)? freeBlocks;
+  final Map<RoomId, String> until;
+  final ValueChanged<FreeRoom> onRoom;
 
   @override
   Widget build(BuildContext context) {
@@ -1132,9 +1213,10 @@ class _BuildingGroup extends StatelessWidget {
               for (final r in rooms)
                 _RoomRow(
                   room: r,
-                  free: freeBlocks(r.name),
+                  free: freeBlocks?.call(r),
+                  until: until[r.id],
                   showBuilding: false,
-                  onTap: () => onRoom(r.name),
+                  onTap: () => onRoom(r),
                 ),
           ],
         ),

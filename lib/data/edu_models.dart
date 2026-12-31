@@ -793,6 +793,9 @@ int _int(Object? v, {int fallback = 0}) =>
 String _trim(double v) =>
     v == v.roundToDouble() ? v.toInt().toString() : v.toString();
 
+/// Names alone (for example "101") can be shared by buildings or campuses.
+typedef RoomId = (String, String, String);
+
 /// One free classroom from 空闲教室查询 (`kxjas/cxkxjs.do`).
 class FreeRoom {
   const FreeRoom({
@@ -820,6 +823,7 @@ class FreeRoom {
   final String name;
   final String building;
   final String campus;
+  RoomId get id => (campus, building, name);
 
   /// 上课座位数, when the school lists it.
   final int? seats;

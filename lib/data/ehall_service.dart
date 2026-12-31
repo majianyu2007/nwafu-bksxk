@@ -84,6 +84,7 @@ class EhallService {
   Future<void> _doActivate(EmapApp app) async {
     final generation = _generation;
     final last = await cas.follow(app.indexUrl);
+    _checkThrottle(last.statusCode);
     if (last.realUri.host == _ehallAuthServerHost) {
       if (last.realUri.path.contains('/reAuthCheck/')) {
         throw AppError(
@@ -114,6 +115,7 @@ class EhallService {
         '$kEhallOrigin/jwapp/sys/funauthapp/api/getAppConfig/${app.path}-${app.appId}.do',
       ),
     );
+    _checkThrottle(config.statusCode);
     if (_expired(config)) throw _expiredError;
     try {
       final body = jsonDecode(config.data ?? '');
@@ -135,7 +137,14 @@ class EhallService {
     String path,
     String name, {
     Map<String, dynamic> form = const {},
-  }) async {
+  }) async => (await _rowPage(app, path, name, form)).rows;
+
+  Future<({List<Map<String, dynamic>> rows, Object? total})> _rowPage(
+    EmapApp app,
+    String path,
+    String name,
+    Map<String, dynamic> form,
+  ) async {
     if (kIsWeb && expectedUsername != null) await _assertBrowserIdentity();
     final body = await _post(app, path, form);
     final datas = body['datas'];
@@ -149,7 +158,7 @@ class EhallService {
       );
     }
     if (kIsWeb && expectedUsername != null) await _assertBrowserIdentity();
-    return list.cast<Map<String, dynamic>>();
+    return (rows: list.cast<Map<String, dynamic>>(), total: block['totalSize']);
   }
 
   Future<void> _assertBrowserIdentity() async {
@@ -260,8 +269,21 @@ class EhallService {
         text.contains('name="execution"');
   }
 
+  // CAS accepts 4xx responses for redirect inspection. An activation 429 is
+  // not a reason to send the user through another login.
+  static void _checkThrottle(int? status) {
+    if (status == 429) {
+      throw AppError(
+        AppErrorKind.maintenanceOrThrottle,
+        message: '教务系统访问频繁，请稍后重试',
+        serverCode: '429',
+      );
+    }
+  }
+
   Map<String, dynamic> _decode(Response<String> res) {
     final text = res.data ?? '';
+    _checkThrottle(res.statusCode);
     if ((res.statusCode ?? 500) >= 400) {
       throw AppError(AppErrorKind.serverError, message: '教务系统暂时无法响应');
     }
@@ -613,36 +635,56 @@ class EhallService {
 
   /// Rooms free on [date] (Beijing calendar day) from period [from] to [to].
   /// The official page posts flat fields (KXRQ/KSJC/JSJC), not querySetting.
-  /// The server ignores paging and returns every room (~850, ~4 s), so this
-  /// is one request; callers cache per day and block.
+  /// Normally one unpaged response (~850 rooms). Some deployments cap the
+  /// page even when requesting more; never cache a truncated block as complete.
   Future<List<FreeRoom>> freeRooms(DateTime date, int from, int to) async {
+    RangeError.checkValueInInterval(from, 1, 11, 'from');
+    RangeError.checkValueInInterval(to, from, 11, 'to');
     final day =
         '${date.year}-${date.month.toString().padLeft(2, '0')}-'
         '${date.day.toString().padLeft(2, '0')}';
-    final r = await rows(
-      EmapApp.rooms,
-      'modules/kxjscx/cxkxjs.do',
-      'cxkxjs',
-      form: {
-        'KXRQ': day,
-        'KSJC': '$from',
-        'JSJC': '$to',
-        'pageSize': '2000',
-        'pageNumber': '1',
-      },
-    ).timeout(
-      const Duration(seconds: 25),
-      onTimeout: () => throw AppError(
-        AppErrorKind.timeout,
-        message: '空教室查询超时',
-        hint: '学校服务器较慢，请稍后下拉重试。',
-      ),
+    final rooms = <FreeRoom>[];
+    Set<RoomId>? seen;
+    int? total;
+    // Use the transport's per-request timeouts. A timeout on the entire
+    // CAS + identity checks + query future abandons but doesn't abort the POST.
+    for (var page = 1; page <= 100; page++) {
+      final result = await _rowPage(
+        EmapApp.rooms,
+        'modules/kxjscx/cxkxjs.do',
+        'cxkxjs',
+        {
+          'KXRQ': day,
+          'KSJC': '$from',
+          'JSJC': '$to',
+          'pageSize': '2000',
+          'pageNumber': '$page',
+        },
+      );
+      if (result.total != null) {
+        final n = int.tryParse('${result.total}'.trim());
+        if (n == null || (total != null && n != total)) break;
+        if (n >= 0) total = n;
+      }
+      if (page == 1 && total != null && total > result.rows.length) {
+        seen = <RoomId>{};
+      }
+      final before = rooms.length;
+      for (final row in result.rows) {
+        final room = FreeRoom.fromRow(row);
+        if (room.name.isEmpty) {
+          throw AppError(AppErrorKind.schemaOrRedirect, message: '教室信息缺少名称');
+        }
+        if (seen == null || seen.add(room.id)) rooms.add(room);
+      }
+      if (total == null || rooms.length >= total) return rooms;
+      if (rooms.length == before) break;
+    }
+    throw AppError(
+      AppErrorKind.schemaOrRedirect,
+      message: '学校返回的空教室分页不完整',
+      hint: '请稍后重试该时段。',
     );
-    return [
-      for (final row in r)
-        if (FreeRoom.fromRow(row) case final room when room.name.isNotEmpty)
-          room,
-    ];
   }
 
   // -------------------------------------------------------------------------
