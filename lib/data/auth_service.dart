@@ -74,6 +74,10 @@ class AuthService {
 
   final ApiClient _client;
 
+  /// Public control request on the captcha transport, without spending a
+  /// challenge or attempting another login.
+  Future<ReachabilityResult> probe() => _client.probe();
+
   /// Step 1+2: fetch a fresh captcha token and its image.
   Future<CaptchaChallenge> fetchCaptcha() async {
     // Warm/pin a verified-fresh cluster node before fetching the captcha so

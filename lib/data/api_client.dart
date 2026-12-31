@@ -663,10 +663,23 @@ class ApiClient {
           error: err,
         );
       }
+      // HTTP 200 can also be a captive portal or an HTML redirect.
+      if (!_parse(resp).ok) {
+        final err = AppError(
+          AppErrorKind.schemaOrRedirect,
+          message: '公开轮次接口未返回正常数据',
+          hint: '请检查是否需要网络认证，或稍后重试。',
+        );
+        return ReachabilityResult(
+          reachable: false,
+          detail: err.message,
+          error: err,
+        );
+      }
       final latency = DateTime.now().difference(start);
       return ReachabilityResult(
         reachable: true,
-        detail: '可以连接到 $_origin',
+        detail: '选课系统公开轮次接口可达',
         latency: latency,
       );
     } on DioException catch (e) {

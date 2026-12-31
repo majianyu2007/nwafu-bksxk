@@ -6,8 +6,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../app/auto_selection_login.dart';
 import '../app/providers.dart';
 import '../app/update_providers.dart';
+import '../core/web_env.dart';
 import '../data/api_client.dart';
 import '../data/models.dart';
 import 'layout.dart';
@@ -78,7 +80,7 @@ class DiagnosticsPage extends ConsumerWidget {
                   ok: false, title: '检测失败', detail: '$e', hint: null),
               data: (r) => _ResultCard(
                 ok: r.reachable,
-                title: r.reachable ? '连接正常' : '无法连接',
+                title: r.reachable ? '公开接口正常' : '公开接口检测失败',
                 detail: r.latency != null
                     ? '${r.detail}，延迟 ${r.latency!.inMilliseconds} ms'
                     : r.detail,
@@ -89,7 +91,7 @@ class DiagnosticsPage extends ConsumerWidget {
             const Card(
               child: Padding(
                 padding: EdgeInsets.all(16),
-                child: Text('选课系统只在校园网内可用，校外请先连接学校 VPN。'),
+                child: Text('这里只检测公开接口，不检查验证码、账号登录或个人选课信息。校外访问需要学校 VPN。'),
               ),
             ),
             const SizedBox(height: 20),
@@ -151,6 +153,7 @@ class DiagnosticsPage extends ConsumerWidget {
   ) {
     final reach = probe.asData?.value;
     final stats = ref.read(onlineUsersProvider).asData?.value;
+    final failure = ref.read(autoSelectionLoginProvider).failureDiagnostic;
     // Scrub: no password, no token, no cookies; student code masked.
     final code = session.student?.studentCode ?? '';
     final maskedCode = code.length > 4
@@ -164,6 +167,10 @@ class DiagnosticsPage extends ConsumerWidget {
       ..writeln('detail: ${reach?.detail ?? '—'}')
       ..writeln('latency_ms: ${reach?.latency?.inMilliseconds ?? '—'}')
       ..writeln('errorKind: ${reach?.error?.kind.name ?? '—'}')
+      ..writeln('auto_login_failure: ${failure ?? '—'}')
+      ..write(isWebRuntime
+          ? 'web_bridge: ${isWebBridgeReady ? 'detected' : 'missing'}\n'
+          : '')
       ..writeln('phase: ${session.phase.name}')
       ..writeln('studentCode(masked): $maskedCode')
       ..writeln('online_users: ${stats?.count ?? '—'}')

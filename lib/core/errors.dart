@@ -10,6 +10,9 @@ library;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 
+import 'transport_error_stub.dart'
+    if (dart.library.io) 'transport_error_io.dart';
+
 /// The kind of failure, ordered roughly from environment → auth → server → data.
 enum AppErrorKind {
   /// No route to host / DNS failure / connection refused. On this system that
@@ -119,14 +122,18 @@ class AppError implements Exception {
           retryable: true,
           raw: e,
         );
+      case DioExceptionType.unknown when isTlsFailure(e.error):
       case DioExceptionType.badCertificate:
         return AppError(
           AppErrorKind.certificate,
-          message: '证书验证失败',
+          message: '安全连接或证书验证失败',
           hint: '可能是网络中间人或代理导致。检查网络环境。',
           retryable: false,
           raw: e,
         );
+      // A socket closed before the HTTP headers arrived can surface as
+      // `unknown` with a dart:io HttpException, not connectionError.
+      case DioExceptionType.unknown when isConnectionFailure(e.error):
       case DioExceptionType.connectionError:
         if (_isWebCorsError(e)) return _webCorsError(e);
         return AppError(
@@ -174,13 +181,12 @@ class AppError implements Exception {
       case DioExceptionType.cancel:
         return AppError(AppErrorKind.cancelled, message: '请求已取消', raw: e);
       default:
-        // Includes DioExceptionType.unknown and any future types.
         if (_isWebCorsError(e)) return _webCorsError(e);
+        // Interceptors and decoders can also fail without any network fault.
         return AppError(
-          AppErrorKind.campusNetwork,
-          message: '网络请求失败',
-          hint: '确认已连接校园网后重试。',
-          retryable: true,
+          AppErrorKind.unknown,
+          message: '客户端处理请求时出现异常',
+          hint: '请重试，若持续出现请附上连接诊断信息反馈。',
           raw: e,
         );
     }

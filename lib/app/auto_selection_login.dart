@@ -13,9 +13,12 @@ library;
 
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/constants.dart';
 import '../core/errors.dart';
+import '../core/web_env.dart';
 import '../data/auth_service.dart';
 import 'edu_providers.dart';
 import 'providers.dart';
@@ -29,15 +32,43 @@ enum AutoSelectionPhase {
   failed,
 }
 
+enum _LoginStep {
+  captcha('获取验证码'),
+  image('加载验证码图片'),
+  ocr('识别验证码'),
+  login('提交登录'),
+  profile('读取学生选课信息'),
+  batches('读取选课轮次');
+
+  const _LoginStep(this.label);
+  final String label;
+
+  // Only classify paths. Never retain the URL, student number or query.
+  _LoginStep forRequest(DioException? error) {
+    final path = error?.requestOptions.path;
+    if (path == null) return this;
+    if (path.endsWith(Api.vcodeImage)) return image;
+    if (path.endsWith(Api.vcodeToken)) return captcha;
+    if (path.endsWith(Api.checkLogin)) return login;
+    if (path.endsWith(Api.batch)) return batches;
+    if (path.contains('/xsxkapp/student/')) return profile;
+    return this;
+  }
+}
+
 class AutoSelectionLoginState {
   const AutoSelectionLoginState({
     this.phase = AutoSelectionPhase.idle,
     this.message = '',
     this.attempt = 0,
+    this.failureDiagnostic,
   });
   final AutoSelectionPhase phase;
   final String message;
   final int attempt;
+
+  /// Safe to copy: enum names only, never request data or server messages.
+  final String? failureDiagnostic;
   bool get running => phase == AutoSelectionPhase.running;
 }
 
@@ -110,6 +141,8 @@ class AutoSelectionLogin extends StateNotifier<AutoSelectionLoginState> {
 
     var misreads = 0;
     String? failure;
+    String? diagnostic;
+    bool? publicReachable;
     for (var attempt = 1; attempt <= maxCaptchas; attempt++) {
       if (!stillWanted()) return _stop();
       state = AutoSelectionLoginState(
@@ -120,8 +153,12 @@ class AutoSelectionLogin extends StateNotifier<AutoSelectionLoginState> {
         await Future<void>.delayed(pause);
         if (!stillWanted()) return _stop();
       }
+      var step = _LoginStep.captcha;
+      final auth = _ref.read(anonymousAuthProvider);
       try {
-        final challenge = await _ref.read(anonymousAuthProvider).fetchCaptcha();
+        final challenge = await auth.fetchCaptcha();
+        if (!stillWanted()) return _stop();
+        step = _LoginStep.ocr;
         final code = await _ref
             .read(captchaSolverProvider)
             .solve(challenge.imageBytes);
@@ -130,6 +167,7 @@ class AutoSelectionLogin extends StateNotifier<AutoSelectionLoginState> {
           continue;
         }
         if (!stillWanted()) return _stop();
+        step = _LoginStep.login;
         final wasSaved = _ref
             .read(storageProvider)
             .accounts()
@@ -162,24 +200,58 @@ class AutoSelectionLogin extends StateNotifier<AutoSelectionLoginState> {
           misreads++;
           continue;
         }
-        failure = e.code == '2'
-            ? '选课系统没接受统一身份认证的密码，请手动登录'
-            : e.message;
+        diagnostic = '${step.name}/rejected';
+        failure = e.code == '2' ? '选课系统没接受统一身份认证的密码，请手动登录' : e.message;
         break;
       } on AppError catch (e) {
-        failure = e.kind == AppErrorKind.campusNetwork
-            ? '连不上选课系统，它只在校园网内可用'
-            : e.message;
+        if (!stillWanted()) return _stop();
+        final raw = e.raw;
+        final dio = raw is DioException ? raw : null;
+        final failed = step.forRequest(dio);
+        final connection =
+            e.kind == AppErrorKind.campusNetwork ||
+            e.kind == AppErrorKind.timeout;
+        // XHR reports bridge interruptions and CORS blocks identically.
+        // Require a successful public request before retrying either.
+        final canProbe =
+            e.retryable ||
+            (isWebRuntime && dio?.type == DioExceptionType.connectionError);
+        if (connection && canProbe && publicReachable == null) {
+          publicReachable = (await auth.probe()).reachable;
+          if (!stillWanted()) return _stop();
+          // One recovery within the existing budget. A lost login response
+          // does not mean the server rejected it: never replay credentials.
+          if (publicReachable &&
+              step == _LoginStep.captcha &&
+              attempt < maxCaptchas) {
+            continue;
+          }
+        }
+        diagnostic =
+            '${failed.name}/${e.kind.name}'
+            '${dio == null ? '' : '/${dio.type.name}'}';
+        if (connection && publicReachable == true) {
+          final reason = e.kind == AppErrorKind.timeout ? '连接超时' : '连接中断';
+          failure = '${failed.label}时$reason。公开接口可达，请稍后重试。';
+        } else {
+          final hint =
+              e.hint ??
+              (e.kind == AppErrorKind.campusNetwork ? '请检查校园网或校外访问连接。' : null);
+          failure = '${failed.label}失败：${e.message}';
+          if (hint != null) failure = '$failure。$hint';
+        }
         break;
-      } catch (e) {
-        failure = '自动登录选课系统没成功';
+      } catch (_) {
+        diagnostic = '${step.name}/unknown';
+        failure = '${step.label}失败，请稍后重试';
         break;
       }
     }
-    if (!mounted) return false;
+    if (!stillWanted()) return _stop();
     state = AutoSelectionLoginState(
       phase: AutoSelectionPhase.failed,
       message: failure ?? '验证码自动识别 $misreads 次没通过，请手动登录',
+      failureDiagnostic: diagnostic ?? 'captcha/misread',
     );
     return false;
   }
