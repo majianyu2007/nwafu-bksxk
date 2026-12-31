@@ -7,26 +7,30 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../app/providers.dart';
 import '../core/constants.dart';
-import '../data/course_cache.dart';
 import '../data/catalog_repository.dart';
+import '../data/course_advisor.dart' show availableSeats;
+import '../data/course_cache.dart';
+import '../data/course_facets.dart';
 import '../data/course_service.dart';
 import '../data/enroll_service.dart';
 import '../data/models.dart';
 import '../data/monitor_engine.dart';
 
-/// Client-side filters over the loaded rows. The official page filters
-/// server-side (XGXKLBDM / KKDWDM / 是否冲突), but the whole list is already in
-/// memory here, so filtering locally is instant and needs no extra requests.
-/// Catalogue facets and searches use the downloaded snapshot, never the server.
+/// Server-side choices are dictionary codes; local facets are display values
+/// from the classes themselves and need no dictionary or connection.
 class CourseFilters {
   const CourseFilters({
     this.publicType,
     this.department,
+    this.creditType,
+    this.credit,
+    this.official = const {},
     this.hideConflict = false,
     this.onlyAvailable = false,
     this.onlyOnline = false,
@@ -37,6 +41,9 @@ class CourseFilters {
 
   /// 开课单位 (departmentName), null = all.
   final String? department;
+  final String? creditType;
+  final String? credit;
+  final Map<CourseFacet, DictEntry> official;
   final bool hideConflict;
 
   /// Hide classes with no remaining seats (正选) / first-choice seats (预选).
@@ -45,16 +52,37 @@ class CourseFilters {
   /// Only MOOC classes (智慧树 / 学习通 / 知到).
   final bool onlyOnline;
 
-  bool get isActive =>
+  bool get isActive => official.isNotEmpty || hasLocalFilters;
+
+  bool get hasLocalFilters =>
       publicType != null ||
       department != null ||
+      creditType != null ||
+      credit != null ||
       hideConflict ||
       onlyAvailable ||
       onlyOnline;
 
+  CourseFilters select(CourseFacet field, DictEntry? entry) {
+    if (official[field]?.code == entry?.code) return this;
+    final next = {...official};
+    if (entry == null) {
+      next.remove(field);
+    } else {
+      next[field] = entry;
+    }
+    if (field == CourseFacet.grade || field == CourseFacet.college) {
+      next.remove(CourseFacet.major);
+    }
+    return copyWith(official: Map.unmodifiable(next));
+  }
+
   CourseFilters copyWith({
     Object? publicType = _keep,
     Object? department = _keep,
+    Object? creditType = _keep,
+    Object? credit = _keep,
+    Map<CourseFacet, DictEntry>? official,
     bool? hideConflict,
     bool? onlyAvailable,
     bool? onlyOnline,
@@ -64,6 +92,10 @@ class CourseFilters {
             publicType == _keep ? this.publicType : publicType as String?,
         department:
             department == _keep ? this.department : department as String?,
+        creditType:
+            creditType == _keep ? this.creditType : creditType as String?,
+        credit: credit == _keep ? this.credit : credit as String?,
+        official: official ?? this.official,
         hideConflict: hideConflict ?? this.hideConflict,
         onlyAvailable: onlyAvailable ?? this.onlyAvailable,
         onlyOnline: onlyOnline ?? this.onlyOnline,
@@ -72,10 +104,64 @@ class CourseFilters {
   static const _keep = Object();
 }
 
+// A grouped flat row inherits the *first* class's metadata. Never use it as
+// evidence about the other classes, which can have different departments.
+String _department(CourseRow row, TeachingClass tc) =>
+    (tc.raw['departmentName'] ??
+            (row.raw.containsKey('teachingClassID') ? '' : row.departmentName))
+        .toString()
+        .trim();
+
+String _category(CourseRow row, TeachingClass tc) =>
+    (tc.raw['publicCourseTypeName'] ??
+            (row.raw.containsKey('teachingClassID')
+                ? ''
+                : row.raw['publicCourseTypeName'] ?? ''))
+        .toString()
+        .trim();
+
+String _creditType(CourseRow row, TeachingClass tc) {
+  final data = tc.raw;
+  // XFLB isn't returned by every deployment. Don't infer a category from
+  // numeric credits; the exact number is a separate offline facet.
+  return (data['creditTypeName'] ?? data['creditCategoryName'] ??
+          data['XFLB'] ?? data['xflb'] ?? data['creditType'] ?? '')
+      .toString()
+      .trim();
+}
+
+String _credit(CourseRow row, TeachingClass tc) =>
+    tc.credit.isEmpty && !row.raw.containsKey('teachingClassID')
+        ? row.credit
+        : tc.credit;
+
+class _LocalOptions {
+  _LocalOptions(this.rows);
+  final List<CourseRow> rows;
+
+  late final publicTypes = _facet(_category);
+  late final departments = _facet(_department);
+  late final creditTypes = _facet(_creditType);
+  late final credits = _facet(_credit);
+  late final hasOnline = rows.any((r) => r.teachingClasses.any((tc) => tc.isOnline));
+
+  List<String> _facet(String Function(CourseRow, TeachingClass) pick) {
+    final values = <String>{};
+    for (final row in rows) {
+      for (final tc in row.teachingClasses) {
+        final value = pick(row, tc);
+        if (value.isNotEmpty) values.add(value);
+      }
+    }
+    return values.toList();
+  }
+}
+
 class CoursesState {
   CoursesState({
     this.kind = CourseKind.fankc,
     this.query = '',
+    this.volunteerRound = false,
     this.rows = const [],
     this.loading = false,
     this.error,
@@ -87,13 +173,12 @@ class CoursesState {
     this.catalogComplete = false,
     this.catalogDownloaded = 0,
   }) : _cachedFiltered = null,
-       _cachedPublicTypes = null,
-       _cachedDepartments = null,
-       _cachedHasOnline = null;
+       _options = _LocalOptions(rows);
 
   CoursesState._cached({
     required this.kind,
     required this.query,
+    required this.volunteerRound,
     required this.rows,
     required this.loading,
     required this.error,
@@ -105,13 +190,12 @@ class CoursesState {
     required this.catalogComplete,
     required this.catalogDownloaded,
     required this._cachedFiltered,
-    required this._cachedPublicTypes,
-    required this._cachedDepartments,
-    required this._cachedHasOnline,
+    required this._options,
   });
 
   final CourseKind kind;
   final String query;
+  final bool volunteerRound;
   final List<CourseRow> rows;
   final bool loading;
   final String? error;
@@ -129,37 +213,18 @@ class CoursesState {
   final DateTime? cachedAt;
 
   final List<CourseRow>? _cachedFiltered;
-  final List<String>? _cachedPublicTypes;
-  final List<String>? _cachedDepartments;
-  final bool? _cachedHasOnline;
+  final _LocalOptions _options;
 
   bool get paged => kind.isBrowseOnly;
   int get pageCount => !paged || filteredRows.isEmpty
       ? 0
       : (filteredRows.length / CoursesController.catalogPageSize).ceil();
 
-  /// Distinct 通识类别 values in [rows], in first-seen order (memoized).
-  late final List<String> publicTypes =
-      _cachedPublicTypes ?? _facet((r) => r.publicCourseType);
-
-  /// Distinct 开课单位 values in [rows], in first-seen order (memoized).
-  late final List<String> departments =
-      _cachedDepartments ?? _facet((r) => r.departmentName);
-
-  /// Whether any class is a MOOC, so the 网课 chip is worth showing (memoized).
-  late final bool hasOnline =
-      _cachedHasOnline ??
-      rows.any((r) => r.teachingClasses.any((tc) => tc.isOnline));
-
-  List<String> _facet(String Function(CourseRow) pick) {
-    final seen = <String>{};
-    final out = <String>[];
-    for (final r in rows) {
-      final v = pick(r);
-      if (v.isNotEmpty && seen.add(v)) out.add(v);
-    }
-    return out;
-  }
+  List<String> get publicTypes => _options.publicTypes;
+  List<String> get departments => _options.departments;
+  List<String> get creditTypes => _options.creditTypes;
+  List<String> get credits => _options.credits;
+  bool get hasOnline => _options.hasOnline;
 
   /// Filtering is computed once per immutable state, and reused across pages.
   late final List<CourseRow> filteredRows = _cachedFiltered ?? _filterRows();
@@ -173,28 +238,33 @@ class CoursesState {
   List<CourseRow> _filterRows() {
     final f = filters;
     final q = paged ? query.trim().toLowerCase() : '';
-    if (!f.isActive && q.isEmpty) return rows;
+    if (!f.hasLocalFilters && q.isEmpty) return rows;
     final out = <CourseRow>[];
     for (final r in rows) {
-      if (f.publicType != null && r.publicCourseType != f.publicType) continue;
-      if (f.department != null && r.departmentName != f.department) continue;
-      var classes = r.teachingClasses;
-      if (q.isNotEmpty &&
+      final matchTeacher = q.isNotEmpty &&
           !r.courseName.toLowerCase().contains(q) &&
-          !r.courseNumber.toLowerCase().contains(q)) {
-        classes = classes
-            .where((tc) => tc.teacherName.toLowerCase().contains(q))
-            .toList();
+          !r.courseNumber.toLowerCase().contains(q);
+      if (!matchTeacher && !f.hasLocalFilters) {
+        out.add(r);
+        continue;
       }
-      if (f.hideConflict) {
-        classes = classes.where((tc) => !tc.isConflict).toList();
-      }
-      if (f.onlyOnline) classes = classes.where((tc) => tc.isOnline).toList();
-      if (f.onlyAvailable) {
-        classes = classes
-            .where((tc) => tc.isHeld || !tc.hasCapacityInfo || tc.remaining > 0)
-            .toList();
-      }
+      final classes = r.teachingClasses.where((tc) {
+        if (matchTeacher && !tc.teacherName.toLowerCase().contains(q)) {
+          return false;
+        }
+        if (f.publicType != null && _category(r, tc) != f.publicType) return false;
+        if (f.department != null && _department(r, tc) != f.department) return false;
+        if (f.creditType != null && _creditType(r, tc) != f.creditType) return false;
+        if (f.credit != null && _credit(r, tc) != f.credit) return false;
+        if (f.onlyOnline && !tc.isOnline) return false;
+        if (f.hideConflict &&
+            (tc.isConflict || tc.conflictDesc.isNotEmpty ||
+                !const {'0', 'false'}.contains('${tc.raw['isConflict']}'.trim()))) {
+          return false;
+        }
+        return !f.onlyAvailable ||
+            (availableSeats(tc, volunteerRound: volunteerRound) ?? 0) > 0;
+      }).toList();
       if (classes.isEmpty) continue;
       out.add(classes.length == r.teachingClasses.length
           ? r
@@ -206,6 +276,7 @@ class CoursesState {
   CoursesState copyWith({
     CourseKind? kind,
     String? query,
+    bool? volunteerRound,
     List<CourseRow>? rows,
     bool? loading,
     String? error,
@@ -227,10 +298,12 @@ class CoursesState {
         sameRows &&
         nextKind == this.kind &&
         nextQuery == this.query &&
+        (volunteerRound ?? this.volunteerRound) == this.volunteerRound &&
         identical(nextFilters, this.filters);
     return CoursesState._cached(
       kind: nextKind,
       query: nextQuery,
+      volunteerRound: volunteerRound ?? this.volunteerRound,
       rows: nextRows,
       loading: loading ?? this.loading,
       error: clearError ? null : (error ?? this.error),
@@ -242,9 +315,7 @@ class CoursesState {
       catalogDownloaded: catalogDownloaded ?? this.catalogDownloaded,
       cachedAt: cachedAt == _keep ? this.cachedAt : cachedAt as DateTime?,
       cachedFiltered: sameFilterInputs ? filteredRows : null,
-      cachedPublicTypes: sameRows ? publicTypes : null,
-      cachedDepartments: sameRows ? departments : null,
-      cachedHasOnline: sameRows ? hasOnline : null,
+      options: sameRows ? _options : _LocalOptions(nextRows),
     );
   }
 
@@ -302,23 +373,7 @@ class CoursesController extends StateNotifier<CoursesState> {
   }
 
   /// Called for enrollment revisions too: complete catalogues remain untouched.
-  void scopeChanged() {
-    final scope = _catalogScope();
-    final keyChanged = _lastScopeKey != null && _lastScopeKey != scope?.key;
-    _lastScopeKey = scope?.key;
-    if (_catalog != null && _catalog!.scope.key != scope?.key) {
-      _catalog!.dispose();
-      _catalog = null;
-      if (state.paged) {
-        state = CoursesState(kind: state.kind, query: state.query);
-      }
-    } else if (keyChanged && !state.paged) {
-      // Switching round/account must clear previous round's non-paged rows so
-      // stale courses are never flashed or submitted against the new batch.
-      state = CoursesState(kind: state.kind, query: state.query);
-    }
-    unawaited(load());
-  }
+  void scopeChanged() => unawaited(load());
 
   @override
   void dispose() {
@@ -331,26 +386,40 @@ class CoursesController extends StateNotifier<CoursesState> {
     if (kind == state.kind) return;
     // Filters are category-specific (the catalogue has no capacity or
     // conflict data, and a 网课 switch carried over would hide every row).
-    state = state.copyWith(
-      kind: kind,
-      rows: const [],
-      loadedOnce: false,
-      clearError: true,
-      page: 0,
-      totalCount: 0,
-      cachedAt: null,
-      catalogComplete: false,
-      catalogDownloaded: 0,
-      filters: const CourseFilters(),
-    );
-    _loadGeneration++;
-    load();
+    state = CoursesState(kind: kind, query: state.query);
+    unawaited(load());
   }
 
-  void setQuery(String q) => state = state.copyWith(query: q, page: 0);
+  void setQuery(String q) {
+    if (state.paged) {
+      state = state.copyWith(query: q, page: 0);
+    } else if (state.query != q) {
+      _resetLiveQuery(q, state.filters);
+    }
+  }
 
-  void setFilters(CourseFilters f) =>
+  void _resetLiveQuery(String query, CourseFilters filters) {
+    // Invalidate both the visible result and any request still on the wire.
+    // Only a cache hit for this exact query may be shown if loading fails.
+    _loadGeneration++;
+    state = CoursesState(
+      kind: state.kind,
+      query: query,
+      volunteerRound: state.volunteerRound,
+      filters: filters,
+    );
+  }
+
+  void setFilters(CourseFilters f) {
+    if (!state.paged &&
+        courseQueryContent(state.kind, state.query, f.official) !=
+            courseQueryContent(state.kind, state.query, state.filters.official)) {
+      _resetLiveQuery(state.query, f);
+      unawaited(load());
+    } else {
       state = state.copyWith(filters: f, page: 0);
+    }
+  }
 
   Future<void> goToPage(int page) async {
     if (!state.paged || page < 0 || page >= state.pageCount) return;
@@ -366,51 +435,60 @@ class CoursesController extends StateNotifier<CoursesState> {
 
   Future<void> load() async {
     final generation = ++_loadGeneration;
-    final session = _session;
-    final student = session.student;
-    final batch = session.activeBatch;
-    if (student == null || batch == null) {
-      state = state.copyWith(
+    final scope = _catalogScope();
+    final key = scope?.key;
+    if (_lastScopeKey != null && _lastScopeKey != key) {
+      // A background catalogue may still exist while a live tab is shown.
+      // Both belong to the old scope and must be invalidated together.
+      _catalog?.dispose();
+      _catalog = null;
+      state = CoursesState(kind: state.kind, query: state.query);
+    }
+    _lastScopeKey = key;
+    if (scope == null) {
+      state = CoursesState(
+        kind: state.kind,
+        query: state.query,
         error: '请先在首页选择一个选课轮次',
-        loading: false,
         loadedOnce: true,
       );
       return;
     }
+    final batch = _session.activeBatch!;
     // A round only exposes some kinds (its display* flags); if the current
     // kind is hidden here, fall back to the first one the round shows.
     var kind = state.kind;
     if (!batch.showsKind(kind)) {
       kind = CourseKind.values.firstWhere(batch.showsKind, orElse: () => kind);
     }
+    if (kind != state.kind) {
+      state = CoursesState(kind: kind, query: state.query);
+    }
     if (kind.isBrowseOnly) {
-      final scope = _catalogScope()!;
-      if (_catalog?.scope.key != scope.key) {
-        _catalog?.dispose();
-        _catalog = CatalogRepository(
-          _ref.read(storageProvider),
-          _course,
-          scope,
-          onChanged: _showCatalog,
-        );
-      }
-      state = state.copyWith(kind: kind);
+      _catalog ??= CatalogRepository(
+        _ref.read(storageProvider),
+        _course,
+        scope,
+        onChanged: _showCatalog,
+      );
       _showCatalog(_catalog!.status);
       unawaited(_catalog!.ensureLoaded());
       return;
     }
+    final content = courseQueryContent(kind, state.query, state.filters.official);
     final cacheKey = CourseCache.key(
       accountId: accountId,
       batchCode: batch.code,
       kind: kind.code,
-      query: state.query,
-      origin: _ref.read(sessionScopeProvider(accountId)).client.origin,
+      // Same account and round code may be reused across campuses or terms.
+      query: jsonEncode([scope.studentCode, scope.campus, scope.term, content]),
+      origin: scope.origin,
     );
-    _lastScopeKey = _catalogScope()?.key;
     // Show the last known rows at once; the fresh list replaces them.
     final cached = state.rows.isEmpty ? _cache.read(cacheKey) : null;
     state = state.copyWith(
       kind: kind,
+      volunteerRound: batch.isVolunteerRound,
       loading: true,
       clearError: true,
       rows: cached == null ? null : CourseService.rowsFromJson(cached.rows),
@@ -421,10 +499,10 @@ class CoursesController extends StateNotifier<CoursesState> {
     try {
       final rows = await _course.fetchCourses(
         kind: kind,
-        studentCode: student.studentCode,
-        campus: student.campus,
+        studentCode: scope.studentCode,
+        campus: scope.campus,
         batchCode: batch.code,
-        queryContent: state.query,
+        queryContent: content,
       );
       const total = 0;
       if (!mounted || generation != _loadGeneration) return;
@@ -448,8 +526,9 @@ class CoursesController extends StateNotifier<CoursesState> {
   Future<TeachingClass> refresh(TeachingClass tc) async {
     final student = _session.student;
     if (student == null) return tc;
+    final generation = _loadGeneration;
     final fresh = await _course.refreshCapacity(tc, student.studentCode);
-    if (!mounted) return fresh;
+    if (!mounted || generation != _loadGeneration) return fresh;
     _replaceTc(fresh);
     return fresh;
   }
